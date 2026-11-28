@@ -1,7 +1,7 @@
 // melonDS Link: play time on this PC, for Dashboard-Link.
 //
 // The same format as Azahar-Link (one file per emulator, shared pc.txt and titles.txt):
-//   %APPDATA%\3DS-Link\activity\melonds.bin
+//   %APPDATA%\3DS-Link\activity\pc-<id>\melonds.bin
 //   header "3DSLPCPL", u32 version 1, u32 entry size 24
 //   entry: u64 title id, u32 start (local time, seconds since 1.1.2000), u32 seconds played,
 //          u32 game code, u16 flags (1 = with a 3DS, 2 = ended normally), u16 reserved
@@ -20,6 +20,9 @@ namespace Link::Activity
 void SetEnabled(bool on);
 bool Enabled();
 std::string Folder();
+// writes dashboard.html (Dashboard-Link with everything in "activity" inside) next to
+// "activity" and opens it in the browser; returns an error text, empty when it worked
+std::string OpenDashboard();
 
 // called by the emulation thread on every loop: the running cart (nullptr = none) and
 // whether the game runs right now

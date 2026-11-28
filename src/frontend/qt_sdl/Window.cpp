@@ -730,6 +730,15 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             {
                 // play time on this PC, for Dashboard-Link (as in Azahar-Link)
                 Link::Activity::SetEnabled(!globalCfg.GetBool("Link.NoPlaytime"));
+                QAction* dash = playMenu->addAction("");
+                linkTexts.push_back({dash, "menu.playtime.dashboard"});
+                connect(dash, &QAction::triggered, this, [this]
+                {
+                    const std::string err = Link::Activity::OpenDashboard();
+                    if (!err.empty())
+                        QMessageBox::warning(this, Link::Tr("menu.playtime.dashboard"), QString::fromStdString(err));
+                });
+                playMenu->addSeparator();
                 QAction* a = playMenu->addAction("");
                 a->setCheckable(true);
                 a->setChecked(Link::Activity::Enabled());

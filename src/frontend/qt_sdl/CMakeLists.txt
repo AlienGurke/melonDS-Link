@@ -2,6 +2,27 @@ include(CMakeDependentOption)
 
 include(FixInterfaceIncludes)
 
+# melonDS Link: Dashboard-Link inside ("Play time > Open dashboard"): the newest from its
+# website, else the copy in LinkDashboard.html
+set(LINK_DASHBOARD_DIR ${CMAKE_CURRENT_BINARY_DIR}/link_dashboard)
+file(MAKE_DIRECTORY ${LINK_DASHBOARD_DIR})
+file(DOWNLOAD https://aliengurke.github.io/Dashboard-Link/index.html ${LINK_DASHBOARD_DIR}/download.html
+     STATUS LINK_DASHBOARD_STATUS TIMEOUT 30)
+list(GET LINK_DASHBOARD_STATUS 0 LINK_DASHBOARD_CODE)
+set(LINK_DASHBOARD_SIZE 0)
+if (EXISTS ${LINK_DASHBOARD_DIR}/download.html)
+    file(SIZE ${LINK_DASHBOARD_DIR}/download.html LINK_DASHBOARD_SIZE)
+endif()
+if (LINK_DASHBOARD_CODE EQUAL 0 AND LINK_DASHBOARD_SIZE GREATER 10000)
+    configure_file(${LINK_DASHBOARD_DIR}/download.html ${LINK_DASHBOARD_DIR}/dashboard.html COPYONLY)
+    message(STATUS "melonDS Link: dashboard from the website")
+else()
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/LinkDashboard.html ${LINK_DASHBOARD_DIR}/dashboard.html COPYONLY)
+    message(STATUS "melonDS Link: dashboard from LinkDashboard.html")
+endif()
+file(WRITE ${LINK_DASHBOARD_DIR}/link_dashboard.qrc
+     "<RCC><qresource prefix=\"/link\"><file>dashboard.html</file></qresource></RCC>\n")
+
 set(SOURCES_QT_SDL
     main.cpp
     main_shaders.h
@@ -62,6 +83,7 @@ set(SOURCES_QT_SDL
     ../duckstation/gl/context.cpp
 
     ${CMAKE_SOURCE_DIR}/res/melon.qrc
+    ${CMAKE_CURRENT_BINARY_DIR}/link_dashboard/link_dashboard.qrc
 
     CLI.h
     CLI.cpp
