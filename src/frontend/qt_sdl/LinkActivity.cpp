@@ -43,6 +43,7 @@ std::atomic<bool> enabled{true};
 std::atomic<bool> sendOn{true};
 std::atomic<u64> playing{0};
 std::atomic<int> logs3ds{-1};
+std::atomic<u64> logsTid{0};   // the game the answer is for
 // how the open session is kept: on this PC, with the 3DS (the 3DS does not note it itself),
 // or not here at all (the 3DS notes it)
 enum class Mode { Pc, With3ds, OnThe3ds };
@@ -279,7 +280,9 @@ void ReadCart(const melonDS::NDSCart::CartCommon* cart)
 Mode CurrentMode()
 {
     if (!Connected()) return Mode::Pc;
-    // not known yet: nothing is counted for the moment (the answer comes within a second)
+    // not known yet (or an answer for another game): nothing is counted for the moment - the
+    // answer comes within a second
+    if (logsTid.load() != curTid && logsTid.load() != kEveryGame) return Mode::OnThe3ds;
     return logs3ds.load() == 0 ? Mode::With3ds : Mode::OnThe3ds;
 }
 
@@ -319,6 +322,13 @@ void Split()
     const bool wasRunning = running;
     seconds = SecondsNow();
     running = false;
+    if (offset >= 0 && seconds == 0)
+    {
+        // nothing played in that part: its entry goes again
+        QFile f(FileName());
+        if (f.open(QIODevice::ReadWrite) && f.size() == offset + kEntrySize) f.resize(offset);
+        offset = -1;
+    }
     Update(true);
     if (!Begin()) { open = false; offset = -1; return; }
     if (wasRunning) { running = true; runStart = Clock::now(); }
@@ -399,7 +409,7 @@ std::string OpenDashboard()
 }
 
 uint64_t PlayingTid() { return playing.load(); }
-void Set3dsLogs(int v) { logs3ds = v; }
+void Set3dsLogs(uint64_t titleId, int v) { logs3ds = v; logsTid = titleId; }
 
 void Frame(const melonDS::NDSCart::CartCommon* cart, bool isRunning)
 {
