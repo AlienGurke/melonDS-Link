@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace melonDS::NDSCart { class CartCommon; }
@@ -29,6 +30,12 @@ std::string OpenDashboard();
 void Frame(const melonDS::NDSCart::CartCommon* cart, bool running);
 // the session ends (melonDS closes)
 void End();
+
+// The game running now (0 = none / paused): told to the 3DS (LINK_CMD_PLAYING).
+uint64_t PlayingTid();
+// The 3DS's answer: 1 = it notes the game in its own Activity Log (played with the 3DS is the
+// 3DS's play time - this PC counts nothing then), 0 = this PC counts it, -1 = not known yet.
+void Set3dsLogs(int logs);
 
 // "Send play time to the 3DS" (on by default): this PC's folder goes to the 3DS when it is
 // connected (LinkActivitySync.h)

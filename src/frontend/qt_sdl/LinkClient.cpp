@@ -876,6 +876,11 @@ void Client::worker(std::string host)
         }
 
         int64_t lastHello = 0, lastPing = nowMs();
+        // the game running here, told to the 3DS: it notes it itself (then this PC does not)
+        uint64_t playingSent = ~0ull;
+        int64_t playingMs = 0;
+        bool playingUnsupported = false;
+        Activity::Set3dsLogs(-1);
         // The buttons get their own thread at a high priority: nothing else (requests to the
         // 3DS that wait for its answer) may hold them up even a moment
         std::atomic<bool> inputRun { true };
@@ -897,6 +902,31 @@ void Client::worker(std::string host)
                 int r = pollEvents();
                 if (r == 0) break;
                 lastPing = t;
+                if (!playingUnsupported)
+                {
+                    const uint64_t tid = Activity::PlayingTid();
+                    if (tid != playingSent || t - playingMs >= 5000)
+                    {
+                        if (tid != playingSent) Activity::Set3dsLogs(-1);
+                        uint16_t st = 0;
+                        std::vector<uint8_t> ans;
+                        if (Request(LINK_CMD_PLAYING, &tid, 8, st, &ans))
+                        {
+                            const bool known = st == LINK_OK && ans.size() >= 4;
+                            if (known) Activity::Set3dsLogs(ans[0] ? 1 : 0);
+                            else { playingUnsupported = true; Activity::Set3dsLogs(0); }   // an older 3DS app: this PC counts
+                            if (tid != playingSent && tid != 0)
+                            {
+                                char line[120];
+                                snprintf(line, sizeof(line), "play time: %016llX - %s", (unsigned long long)tid,
+                                         known && ans[0] ? "the 3DS notes it in its Activity Log" : "counted on this PC (with the 3DS)");
+                                log(line);
+                            }
+                            playingSent = tid;
+                            playingMs = t;
+                        }
+                    }
+                }
                 // the play time: exchanged with the 3DS (it waits by itself between times)
                 if (Activity::Enabled())
                 {

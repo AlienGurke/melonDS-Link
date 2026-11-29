@@ -41,6 +41,14 @@ using Clock = std::chrono::steady_clock;
 
 std::atomic<bool> enabled{true};
 std::atomic<bool> sendOn{true};
+std::atomic<u64> playing{0};
+std::atomic<int> logs3ds{-1};
+// how the open session is kept: on this PC, with the 3DS (the 3DS does not note it itself),
+// or not here at all (the 3DS notes it)
+enum class Mode { Pc, With3ds, OnThe3ds };
+Mode mode = Mode::Pc;
+const melonDS::NDSCart::CartCommon* playingCart = nullptr;
+u64 playingCartTid = 0;
 
 // only touched by the emulation thread
 const melonDS::NDSCart::CartCommon* lastCart = nullptr;
@@ -268,15 +276,31 @@ void ReadCart(const melonDS::NDSCart::CartCommon* cart)
     }
 }
 
+Mode CurrentMode()
+{
+    if (!Connected()) return Mode::Pc;
+    // not known yet: nothing is counted for the moment (the answer comes within a second)
+    return logs3ds.load() == 0 ? Mode::With3ds : Mode::OnThe3ds;
+}
+
+// a new part of the session in the current way (an entry unless the 3DS notes it)
+bool Begin()
+{
+    mode = CurrentMode();
+    seconds = 0;
+    offset = -1;
+    if (mode == Mode::OnThe3ds) return true;
+    flags = mode == Mode::With3ds ? kFlagWith3ds : 0;
+    return Append();
+}
+
 void Run()
 {
     if (!open)
     {
         EnsurePcFile();
         NoteTitle(curTid, curName);
-        flags = Connected() ? kFlagWith3ds : 0;
-        seconds = 0;
-        if (!Append()) return;
+        if (!Begin()) return;
         open = true;
     }
     if (!running)
@@ -291,15 +315,12 @@ void Run()
 // so time with the 3DS counts as the 3DS's and the rest as this PC's.
 void Split()
 {
-    const bool with = Connected();
-    if (!open || with == ((flags & kFlagWith3ds) != 0)) return;
+    if (!open || CurrentMode() == mode) return;
     const bool wasRunning = running;
     seconds = SecondsNow();
     running = false;
     Update(true);
-    flags = with ? kFlagWith3ds : 0;
-    seconds = 0;
-    if (!Append()) { open = false; offset = -1; return; }
+    if (!Begin()) { open = false; offset = -1; return; }
     if (wasRunning) { running = true; runStart = Clock::now(); }
     Update(false);
 }
@@ -377,8 +398,25 @@ std::string OpenDashboard()
     return {};
 }
 
+uint64_t PlayingTid() { return playing.load(); }
+void Set3dsLogs(int v) { logs3ds = v; }
+
 void Frame(const melonDS::NDSCart::CartCommon* cart, bool isRunning)
 {
+    // the game running now, for the 3DS (it notes it itself) - also with recording off
+    if (cart != playingCart)
+    {
+        playingCart = cart;
+        playingCartTid = 0;
+        if (cart)
+        {
+            const auto& h = cart->GetHeader();
+            const u32 code = (u32)(u8)h.GameCode[0] << 24 | (u32)(u8)h.GameCode[1] << 16 |
+                             (u32)(u8)h.GameCode[2] << 8 | (u32)(u8)h.GameCode[3];
+            if (code) playingCartTid = 0x0004800400000000ULL | code;
+        }
+    }
+    playing = isRunning ? playingCartTid : 0;
     if (!enabled)
     {
         End();
