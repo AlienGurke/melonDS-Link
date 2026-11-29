@@ -66,6 +66,7 @@ const Entry kTexts[] = {
     {"menu.saves", "Saves and backups", "Spielstände und Backups"},
     {"menu.playtime", "Play time", "Spielzeit"},
     {"menu.playtime.dashboard", "Open dashboard", "Dashboard öffnen"},
+    {"menu.playtime.send", "Send play time to the 3DS", "Spielzeit an den 3DS senden"},
     {"menu.playtime.on", "Record play time on this PC (for Dashboard-Link)", "Spielzeit auf diesem PC erfassen (für Dashboard-Link)"},
     {"menu.language", "Language", "Sprache"},
     {"menu.debug", "Debug", "Debug"},

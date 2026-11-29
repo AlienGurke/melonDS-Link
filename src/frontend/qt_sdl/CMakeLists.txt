@@ -38,6 +38,7 @@ set(SOURCES_QT_SDL
     LinkRomDialog.cpp
     LinkLang.cpp
     LinkActivity.cpp
+    LinkActivitySync.cpp
     lz4/lz4.c
     EmuThread.cpp
     CheatImportDialog.cpp

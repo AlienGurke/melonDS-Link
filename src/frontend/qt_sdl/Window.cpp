@@ -743,6 +743,17 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 a->setCheckable(true);
                 a->setChecked(Link::Activity::Enabled());
                 linkTexts.push_back({a, "menu.playtime.on"});
+                Link::Activity::SetSend(!globalCfg.GetBool("Link.NoPlaytimeSend"));
+                QAction* snd = playMenu->addAction("");
+                snd->setCheckable(true);
+                snd->setChecked(!globalCfg.GetBool("Link.NoPlaytimeSend"));
+                linkTexts.push_back({snd, "menu.playtime.send"});
+                connect(snd, &QAction::toggled, this, [this](bool on)
+                {
+                    Link::Activity::SetSend(on);
+                    globalCfg.SetBool("Link.NoPlaytimeSend", !on);
+                    Config::Save();
+                });
                 connect(a, &QAction::toggled, this, [this](bool on)
                 {
                     Link::Activity::SetEnabled(on);

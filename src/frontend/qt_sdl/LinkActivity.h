@@ -30,4 +30,11 @@ void Frame(const melonDS::NDSCart::CartCommon* cart, bool running);
 // the session ends (melonDS closes)
 void End();
 
+// "Send play time to the 3DS" (on by default): this PC's folder goes to the 3DS when it is
+// connected (LinkActivitySync.h)
+void SetSend(bool on);
+// what the exchange with the 3DS needs to know about this PC
+struct SyncInfo { std::string root, pcId, pcName; bool send = true; };
+SyncInfo SyncConfig();
+
 }

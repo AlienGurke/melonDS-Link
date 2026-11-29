@@ -18,6 +18,7 @@
 #include "NDS_Header.h"
 #include "LinkActivity.h"
 #include "LinkClient.h"
+#include "LinkActivitySync.h"
 
 namespace Link::Activity
 {
@@ -39,6 +40,7 @@ constexpr u16 kFlagClosed = 2;
 using Clock = std::chrono::steady_clock;
 
 std::atomic<bool> enabled{true};
+std::atomic<bool> sendOn{true};
 
 // only touched by the emulation thread
 const melonDS::NDSCart::CartCommon* lastCart = nullptr;
@@ -223,6 +225,18 @@ void ReadCart(const melonDS::NDSCart::CartCommon* cart)
     }
     if (curName.empty())
         curName = QString::fromLatin1(h.GameTitle, strnlen(h.GameTitle, 12)).trimmed().toStdString();
+    // its icon (once), so the dashboard shows it like the 3DS does: the banner as in the ROM
+    if (const melonDS::NDSBanner* b = cart->Banner())
+    {
+        const QString dir = OwnDir() + "/icons";
+        const QString path = dir + QString("/%1.bnr").arg(curTid, 16, 16, QLatin1Char('0')).toUpper();
+        if (!QFile::exists(path))
+        {
+            QDir().mkpath(dir);
+            QFile f(path);
+            if (f.open(QIODevice::WriteOnly)) f.write((const char*)b, 0x840);   // version 1: icon + 6 titles
+        }
+    }
 }
 
 void Run()
@@ -262,6 +276,26 @@ std::string Folder()
     const QString dir = RootDir() + "/activity";
     QDir().mkpath(dir);
     return dir.toStdString();
+}
+
+void SetSend(bool on) { sendOn = on; }
+
+SyncInfo SyncConfig()
+{
+    EnsurePcFile();
+    SyncInfo s;
+    s.root = Folder();
+    s.pcId = PcId().toStdString();
+    s.send = sendOn;
+    s.pcName = QSysInfo::machineHostName().toStdString();
+    QFile f(OwnDir() + "/pc.txt");
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text))
+        while (!f.atEnd())
+        {
+            const QString line = QString::fromUtf8(f.readLine()).trimmed();
+            if (line.startsWith("name=") && line.size() > 5) s.pcName = line.mid(5).toStdString();
+        }
+    return s;
 }
 
 std::string OpenDashboard()
@@ -321,6 +355,7 @@ void Frame(const melonDS::NDSCart::CartCommon* cart, bool isRunning)
 void End()
 {
     if (!open) return;
+    ActivitySync::MarkDirty();   // to the 3DS soon
     seconds = SecondsNow();
     running = false;
     Update(true);
