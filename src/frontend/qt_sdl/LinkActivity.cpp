@@ -266,7 +266,7 @@ void ReadCart(const melonDS::NDSCart::CartCommon* cart)
     if (const melonDS::NDSBanner* b = cart->Banner())
     {
         const QString dir = OwnDir() + "/icons";
-        const QString path = dir + QString("/%1.bnr").arg(curTid, 16, 16, QLatin1Char('0')).toUpper();
+        const QString path = dir + "/" + QString("%1").arg(curTid, 16, 16, QLatin1Char('0')).toUpper() + ".bnr";
         if (!QFile::exists(path))
         {
             QDir().mkpath(dir);
