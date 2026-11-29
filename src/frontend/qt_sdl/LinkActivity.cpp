@@ -32,9 +32,9 @@ using melonDS::u32;
 using melonDS::u64;
 
 constexpr char kMagic[8] = {'3', 'D', 'S', 'L', 'P', 'C', 'P', 'L'};
-constexpr u32 kVersion = 1;
-constexpr u32 kEntrySize = 24;
-constexpr u16 kFlagWith3ds = 1;
+constexpr u32 kVersion = 2;
+constexpr u32 kEntrySize = 32;   // version 1 had 24 (no console id): such a file is converted
+constexpr u16 kFlagWith3ds = 1;  // played with the 3DS (connected the whole session)
 constexpr u16 kFlagClosed = 2;
 
 using Clock = std::chrono::steady_clock;
@@ -168,7 +168,6 @@ u32 SecondsNow()
 void Update(bool closing)
 {
     if (!open || offset < 0) return;
-    if (Connected()) flags |= kFlagWith3ds;
     if (closing) flags |= kFlagClosed;
     lastWrite = Clock::now();
     QFile f(FileName());
@@ -178,6 +177,35 @@ void Update(bool closing)
     f.write((const char*)&s, 4);
     f.seek(offset + 20);
     f.write((const char*)&flags, 2);
+    const u64 console = ActivitySync::ConsoleId();
+    if ((flags & kFlagWith3ds) && console != 0)
+    {
+        f.seek(offset + 24);
+        f.write((const char*)&console, 8);
+    }
+}
+
+// a file of the first version (24-byte entries): the same entries, now with room for the
+// console (0 = not known)
+bool Convert(QFile& f)
+{
+    f.seek(12);
+    u32 size = 0;
+    if (f.read((char*)&size, 4) != 4 || size == kEntrySize) return true;
+    if (size < 24) return false;
+    f.seek(16);
+    const QByteArray old = f.readAll();
+    QByteArray out(kMagic, 8);
+    out.append((const char*)&kVersion, 4);
+    out.append((const char*)&kEntrySize, 4);
+    for (qsizetype o = 0; o + size <= old.size(); o += size)
+    {
+        QByteArray e = old.mid(o, 24);
+        e.append(QByteArray(kEntrySize - 24, '\0'));
+        out.append(e);
+    }
+    f.seek(0);
+    return f.write(out) == out.size() && f.resize(out.size());
 }
 
 bool Append()
@@ -193,6 +221,7 @@ bool Append()
         f.write((const char*)&kVersion, 4);
         f.write((const char*)&kEntrySize, 4);
     }
+    if (!Convert(f)) return false;
     offset = 16 + (f.size() - 16) / kEntrySize * kEntrySize;   // a cut-off last entry is overwritten
     char e[kEntrySize] = {};
     const u32 start = LocalSeconds();
@@ -256,6 +285,23 @@ void Run()
         runStart = Clock::now();
         Update(false);
     }
+}
+
+// The 3DS came or went while the game runs: the session ends there and a new one begins,
+// so time with the 3DS counts as the 3DS's and the rest as this PC's.
+void Split()
+{
+    const bool with = Connected();
+    if (!open || with == ((flags & kFlagWith3ds) != 0)) return;
+    const bool wasRunning = running;
+    seconds = SecondsNow();
+    running = false;
+    Update(true);
+    flags = with ? kFlagWith3ds : 0;
+    seconds = 0;
+    if (!Append()) { open = false; offset = -1; return; }
+    if (wasRunning) { running = true; runStart = Clock::now(); }
+    Update(false);
 }
 
 void Hold()
@@ -346,6 +392,7 @@ void Frame(const melonDS::NDSCart::CartCommon* cart, bool isRunning)
         ReadCart(cart);
     }
     if (curTid == 0) return;
+    Split();
     if (isRunning) Run();
     else Hold();
     if (open && running && Clock::now() - lastWrite >= std::chrono::seconds(30))
