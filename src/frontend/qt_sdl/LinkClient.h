@@ -98,7 +98,7 @@ public:
     std::atomic<bool> optionH264 { true };      // bottom screen as H.264 on a New 3DS
     // this build can send H.264 (OpenH264 is in it)
     static bool H264Available() { return H264Encoder::Available(); }
-    bool WantsVideo() const { return state.load() == State::Connected && videoWanted.load() && !lidClosed.load() && !idle.load(); }
+    bool WantsVideo() const { return state.load() == State::Connected && videoWanted.load() && !bottomOff.load() && !lidClosed.load() && !idle.load(); }
 
     // messages for the on-screen display (connected, lost, ...)
     bool PopMessage(std::string& msg);
@@ -229,6 +229,7 @@ private:
     std::atomic<bool> stopWanted { false };
     std::atomic<bool> resumeWanted { false };
     std::atomic<bool> videoWanted { true };   // bottom screen picture on (3DS setting)
+    std::atomic<bool> bottomOff { false };    // ... off after all (LINK_INPUT_NOBOTTOM)
     std::atomic<bool> lidClosed { false };    // closed (and awake): nobody sees the picture
     std::atomic<bool> idle { false };         // Azahar is the active emulator on the 3DS
     std::atomic<uint32_t> options { 0 };      // LINK_OPT_* last sent

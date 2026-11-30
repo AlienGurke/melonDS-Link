@@ -777,6 +777,7 @@ void Client::worker(std::string host)
             if (remoteLang.empty()) remoteLang = "en";
         }
         videoWanted = (hello.flags & LINK_HELLO_VIDEO_OFF) == 0;
+        bottomOff = false;
         idle = false;
         {
             // a fresh connection: the 3DS is open (it reports otherwise right away)
@@ -1009,6 +1010,10 @@ void Client::inputLoop(intptr_t sock, std::atomic<bool>* run)
             // Azahar is the active emulator on the 3DS: no buttons, no picture, no echo -
             // only the state of the console
             const bool nowIdle = (pkt.flags & LINK_INPUT_IDLE) != 0;
+            // the bottom picture is off on the 3DS (it may still want the top one from Azahar)
+            const bool nowOff = (pkt.flags & LINK_INPUT_NOBOTTOM) != 0;
+            if (!nowOff && bottomOff.load()) videoResync = true;   // dark meanwhile: everything
+            bottomOff = nowOff;
             if (nowIdle != idle.load())
             {
                 idle = nowIdle;
@@ -1153,7 +1158,7 @@ void Client::videoWorker()
         if (gotFrame) emuClockOff = (uint32_t)nowMs() - madeMs(curEmuFrame);
         if (!haveVideoAddr) continue;
         videoStats(nowMs());
-        if (!videoWanted || lidClosed || idle) continue;
+        if (!videoWanted || lidClosed || idle || bottomOff) continue;
 
         // statistics: how many frames apart the picture changes
         if (gotFrame && frame != lastFrame)
