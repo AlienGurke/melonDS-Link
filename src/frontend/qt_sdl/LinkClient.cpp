@@ -830,7 +830,8 @@ void Client::worker(std::string host)
             uint16_t st = 0;
             std::vector<uint8_t> caps;
             bool haveCaps = Request(LINK_CMD_VIDEOCAPS, nullptr, 0, st, &caps) && st == LINK_OK && caps.size() >= 4;
-            uint32_t c = haveCaps ? caps[0] : 0;
+            uint32_t c = 0;   // (a u32: later bits are beyond the first byte)
+            if (haveCaps) memcpy(&c, caps.data(), 4);
             tileRs = (c & LINK_VIDCAP_TILE_RS) != 0;
             tileTs = (c & LINK_VIDCAP_TILE_TS) != 0;
             tileLz4 = (c & LINK_VIDCAP_TILE_LZ4) != 0;
