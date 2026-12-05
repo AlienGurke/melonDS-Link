@@ -689,6 +689,22 @@ bool Client::SetStatusText(const std::string& text)
     return Request(LINK_CMD_STATUSTEXT, text.data(), (uint32_t)text.size(), status) && status == LINK_OK;
 }
 
+// the address this PC would send from to reach `to` (false: no way there at all)
+static bool localAddressFor(const sockaddr_in& to, uint32_t& local)
+{
+    sock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == (sock_t)-1) return false;
+    sockaddr_in t = to;
+    t.sin_port = htons(9);
+    bool ok = connect(s, (sockaddr*)&t, sizeof(t)) == 0;
+    sockaddr_in me = {};
+    socklen_t len = sizeof(me);
+    ok = ok && getsockname(s, (sockaddr*)&me, &len) == 0;
+    closesock(s);
+    local = ntohl(me.sin_addr.s_addr);
+    return ok && local != 0;
+}
+
 void Client::worker(std::string host)
 {
     sockaddr_in tcpAddr = {}, udpAddr = {};
@@ -700,6 +716,7 @@ void Client::worker(std::string host)
     }
 
     bool everConnected = false;
+    int failedTries = 0;   // no answer in a row (after ~10 s: say why that may be, once)
 
     // keep trying until the user disconnects
     while (!stopRequested)
@@ -721,6 +738,21 @@ void Client::worker(std::string host)
         if (!ok)
         {
             closesock(ts);
+            if (++failedTries == 6 && !everConnected)
+            {
+                // no answer: a VPN on the PC or the 3DS in another WiFi - then this PC would
+                // go another way than its own network
+                uint32_t local = 0;
+                const uint32_t target = ntohl(tcpAddr.sin_addr.s_addr);
+                const bool sameNet = localAddressFor(tcpAddr, local) && (local >> 8) == (target >> 8);
+                const QString mine = local ? QString("%1.%2.%3.%4").arg(local >> 24).arg((local >> 16) & 255)
+                                                 .arg((local >> 8) & 255).arg(local & 255)
+                                           : QString("-");
+                log("no answer from " + host + " - this PC sends from " + mine.toStdString());
+                pushMessage((sameNet ? Tr("client.noanswer").arg(QString::fromStdString(host))
+                                     : Tr("client.noanswernet").arg(QString::fromStdString(host)).arg(mine))
+                                .toStdString());
+            }
             // try again soon: after the 3DS woke up, every second counts
             for (int i = 0; i < 5 && !stopRequested; i++)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
