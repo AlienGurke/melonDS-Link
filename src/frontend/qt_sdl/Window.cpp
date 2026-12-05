@@ -800,32 +800,31 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             });
             // the picture on the 3DS: 20 a second for 30 fps games too, the WiFi priority class
             {
-                Link::Get().optionTile20 = globalCfg.GetBool("Link.Tile20");
+                Link::Get().optionTile20 = false;
                 Link::Get().optionH264 = globalCfg.GetBool("Link.H264");
                 Link::Get().wifiPrio = std::clamp(globalCfg.GetInt("Link.WifiPrio"), 0, 2);
                 connect(videoMenu, &QMenu::aboutToShow, this, [this, videoMenu]
                 {
                     videoMenu->clear();
-                    // H.264 (New 3DS): only if this build has the encoder
-                    QAction* h264 = videoMenu->addAction(Link::Tr("menu.video.h264"));
-                    h264->setCheckable(true);
-                    h264->setChecked(Link::Get().optionH264);
-                    h264->setEnabled(Link::Client::H264Available());
-                    connect(h264, &QAction::toggled, this, [this](bool on)
+                    // how the picture goes: video (H.264, the New 3DS's decoder; only if this
+                    // build has the encoder) or tiles (any 3DS). (The former "Tiles: 20 a
+                    // second for 30 fps games too" is gone: the rate adapts.)
+                    QMenu* method = videoMenu->addMenu(Link::Tr("menu.video.method"));
+                    auto* mgroup = new QActionGroup(method);
+                    for (bool v : {true, false})
                     {
-                        Link::Get().optionH264 = on;
-                        globalCfg.SetBool("Link.H264", on);
-                        Config::Save();
-                    });
-                    QAction* t20 = videoMenu->addAction(Link::Tr("menu.video.tile20"));
-                    t20->setCheckable(true);
-                    t20->setChecked(Link::Get().optionTile20);
-                    connect(t20, &QAction::toggled, this, [this](bool on)
-                    {
-                        Link::Get().optionTile20 = on;
-                        globalCfg.SetBool("Link.Tile20", on);
-                        Config::Save();
-                    });
+                        QAction* a = method->addAction(Link::Tr(v ? "menu.video.h264" : "menu.video.tiles"));
+                        a->setCheckable(true);
+                        a->setChecked(Link::Get().optionH264 == v);
+                        if (v) a->setEnabled(Link::Client::H264Available());
+                        mgroup->addAction(a);
+                        connect(a, &QAction::triggered, this, [this, v]
+                        {
+                            Link::Get().optionH264 = v;
+                            globalCfg.SetBool("Link.H264", v);
+                            Config::Save();
+                        });
+                    }
                     videoMenu->addSeparator();
                     // the picture's WiFi class (the buttons are always the top class)
                     QMenu* prio = videoMenu->addMenu(Link::Tr("menu.video.prio"));
