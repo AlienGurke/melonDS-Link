@@ -23,6 +23,7 @@
 #include "main.h"
 
 #include "mic_blow.h"
+#include "LinkClient.h"
 
 using namespace melonDS;
 
@@ -132,7 +133,9 @@ void EmuInstance::toggleAudioMute()
 
 void EmuInstance::updateFastForwardMute(bool fastForward)
 {
-    audioMutedByFastForward = fastForward && globalCfg.GetBool("MuteFastForward");
+    // (melonDS Link: or as set on the 3DS, while it is connected)
+    audioMutedByFastForward = fastForward && (globalCfg.GetBool("MuteFastForward") ||
+                                              (Link::Get().GetState() == Link::State::Connected && Link::Get().ffMute));
 }
 
 void EmuInstance::audioSync()

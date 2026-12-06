@@ -474,8 +474,9 @@ void EmuInstance::inputProcess()
             if (in.keys & LINK_KEY_CPAD_DOWN)  pressed |= (1 << 7);
             inputMask &= ~pressed;
 
-            // ZR: fast forward (hold), ZL: swap screens
-            if (in.keys & LINK_KEY_ZR) joyHotkeyMask |= (1 << HK_FastForward);
+            // ZR: fast forward (hold), ZL: swap screens. ZL + ZR together: fast forward too (the
+            // 3DS then sends neither key, as for Azahar's turbo)
+            if ((in.keys & LINK_KEY_ZR) || (in.flags & LINK_INPUT_FASTFWD)) joyHotkeyMask |= (1 << HK_FastForward);
             if (in.keys & LINK_KEY_ZL) joyHotkeyMask |= (1 << HK_SwapScreens);
 
             // the 3DS maps touch to DS coordinates itself (original or zoom mode)

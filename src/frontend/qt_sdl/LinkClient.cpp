@@ -1050,6 +1050,7 @@ void Client::inputLoop(intptr_t sock, std::atomic<bool>* run)
             if (!nowOff && bottomOff.load()) videoResync = true;   // dark meanwhile: everything
             bottomOff = nowOff;
             topWanted = (pkt.flags & LINK_INPUT_TOP) != 0;
+            ffMute = (pkt.flags & LINK_INPUT_FFMUTE) != 0;
             topSize = (int)((pkt.flags & LINK_INPUT_TOPSIZE_MASK) >> LINK_INPUT_TOPSIZE_SHIFT);
             if (nowIdle != idle.load())
             {

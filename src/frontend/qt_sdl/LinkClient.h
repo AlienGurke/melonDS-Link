@@ -234,6 +234,9 @@ private:
     std::atomic<bool> videoWanted { true };   // bottom screen picture on (3DS setting)
     std::atomic<bool> bottomOff { false };    // ... off after all (LINK_INPUT_NOBOTTOM)
     std::atomic<bool> topWanted { false };    // the top screen too (LINK_INPUT_TOP)
+public:
+    std::atomic<bool> ffMute { false };       // no sound while fast forwarding (LINK_INPUT_FFMUTE)
+private:
     std::atomic<int> topSize { 1 };           // the top DS screen on the 3DS: 0 1:1, 1 enlarged, 2 full screen
     std::atomic<bool> lidClosed { false };    // closed (and awake): nobody sees the picture
     std::atomic<bool> idle { false };         // Azahar is the active emulator on the 3DS
