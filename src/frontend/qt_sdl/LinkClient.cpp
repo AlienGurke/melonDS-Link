@@ -1419,24 +1419,15 @@ void Client::videoWorker()
 // How long the 3DS takes to confirm a packet. The shortest of the last seconds is the
 // WiFi's own delay; how far the recent ones lie above it is the queue in front of the 3DS.
 // The time stamp of a picture (the 3DS shows them as evenly as they were made): the emulated
-// time - but while the game runs clearly faster than the clock (fast forward) the clock,
-// going on from the last stamp. By the emulated time the 3DS held the pictures back to that
-// pace and dropped most (fast forward looked like ~30 pictures a second).
+// time - but while melonDS fast forwards the clock, going on from the last stamp. By the
+// emulated time the 3DS held the pictures back to that pace and dropped most (fast forward
+// looked like ~30 pictures a second). Decided by melonDS's fast forward only: guessing it from
+// the pictures' timing (the first try) took normal play for fast forward again and again -
+// the 3DS then started anew each time, a steady stutter.
 uint32_t Client::pictureMs(uint64_t emuFrame)
 {
     const int64_t now = nowMs();
-    const double emuMs = (double)emuFrame * (1000.0 / 59.8261);
-    if (pictureLastReal != 0 && now > pictureLastReal && emuMs >= pictureLastEmuMs)
-    {
-        const double speed = (emuMs - pictureLastEmuMs) / (double)(now - pictureLastReal);
-        pictureSpeed = 0.85 * pictureSpeed + 0.15 * std::min(speed, 20.0);
-    }
-    if (pictureLastReal == 0 || now > pictureLastReal)
-    {
-        pictureLastReal = now;
-        pictureLastEmuMs = emuMs;
-    }
-    const bool fast = pictureFast ? pictureSpeed > 1.12 : pictureSpeed > 1.3;
+    const bool fast = emuFastForward.load();
     if (fast != pictureFast)
     {
         pictureFast = fast;
@@ -2674,7 +2665,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     // skipped; if nothing follows it, it goes out with the next frame)
     if (!force && h264Half && curEmuFrame >= h264SentEmu && curEmuFrame < h264SentEmu + 2) return;
     // fast forward: the 3DS shows 60 a second at most - the ones in between are skipped
-    if (!force && pictureFast && now - h264SentRealMs < 15) return;
+    if (!force && pictureFast && now - h264SentRealMs < 12) return;
     h264SentRealMs = now;
     h264SentEmu = curEmuFrame;
     if (frame != h264Last)

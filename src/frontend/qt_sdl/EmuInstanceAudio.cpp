@@ -136,6 +136,7 @@ void EmuInstance::toggleAudioMute()
 void EmuInstance::updateFastForwardMute(bool fastForward)
 {
     audioFastForward = fastForward;
+    Link::Get().emuFastForward = fastForward;
     // (melonDS Link: or as set on the 3DS, while it is connected)
     audioMutedByFastForward = fastForward && (globalCfg.GetBool("MuteFastForward") ||
                                               (Link::Get().GetState() == Link::State::Connected && Link::Get().ffMute));
