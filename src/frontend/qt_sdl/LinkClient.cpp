@@ -1048,7 +1048,7 @@ void Client::inputLoop(intptr_t sock, std::atomic<bool>* run)
             if (!nowOff && bottomOff.load()) videoResync = true;   // dark meanwhile: everything
             bottomOff = nowOff;
             topWanted = (pkt.flags & LINK_INPUT_TOP) != 0;
-            zoomWanted = (pkt.flags & LINK_INPUT_ZOOM) != 0;
+            topSize = (int)((pkt.flags & LINK_INPUT_TOPSIZE_MASK) >> LINK_INPUT_TOPSIZE_SHIFT);
             if (nowIdle != idle.load())
             {
                 idle = nowIdle;
@@ -1182,15 +1182,31 @@ int codedHeight(uint32_t mode)
     return 400 + ((mode & kModeNoBottom) ? 0 : LINK_H264_HEIGHT);
 }
 
-// The DS screens as the 3DS's: the top one enlarged to 320x240 or 1:1 (as the 3DS shows the
-// bottom one), in the middle of its 400x240; the bottom one 1:1 in the middle of 320x240 (the
-// 3DS takes it out and enlarges it itself, as without the top screen)
-void makeTallFrame(const std::vector<uint16_t>& bottom, const std::vector<uint16_t>& top, bool zoom,
+// The DS screens as the 3DS's: the top one as set on the 3DS (size: 0 1:1, 1 enlarged to
+// 320x240, 2 the whole 400x240, stretched), in the middle of its 400x240; the bottom one 1:1 in
+// the middle of 320x240 (the 3DS takes it out and enlarges it itself, as without the top screen)
+void makeTallFrame(const std::vector<uint16_t>& bottom, const std::vector<uint16_t>& top, int size,
                    bool noBottom, std::vector<uint16_t>& out)
 {
     const int H = noBottom ? 240 : 480;
     out.assign((size_t)kTallW * H, 0);
-    if (zoom)
+    if (size == 2)
+    {
+        static int srcX[kTallW];
+        static bool init = false;
+        if (!init)
+        {
+            for (int x = 0; x < kTallW; x++) srcX[x] = x * kWidth / kTallW;
+            init = true;
+        }
+        for (int y = 0; y < 240; y++)
+        {
+            const uint16_t* src = top.data() + (y * 4 / 5) * kWidth;
+            uint16_t* dst = out.data() + y * kTallW;
+            for (int x = 0; x < kTallW; x++) dst[x] = src[srcX[x]];
+        }
+    }
+    else if (size == 1)
     {
         for (int y = 0; y < 240; y++)
         {
@@ -1309,7 +1325,7 @@ void Client::videoWorker()
                 if (!top) sendH264(lastFrame, 0);
                 else if (lastTop.size() == (size_t)(kWidth * kHeight))
                 {
-                    makeTallFrame(lastFrame, lastTop, zoomWanted, (mode & kModeNoBottom) != 0, tallFrame);
+                    makeTallFrame(lastFrame, lastTop, topSize, (mode & kModeNoBottom) != 0, tallFrame);
                     sendH264(tallFrame, mode);
                 }
             }
