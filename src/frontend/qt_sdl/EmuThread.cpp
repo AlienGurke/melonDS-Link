@@ -300,24 +300,29 @@ static void linkCaptureCollect(bool wait)
         GLint prevPack = 0;
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, linkCapPbo[i]);
-        const void* px = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 256 * 192 * 4, GL_MAP_READ_BIT);
-        if (px) Link::Get().SubmitBottomScreen((const uint32_t*)px, false, linkCapFrame[i]);
+        // the bottom screen, then the top one
+        const void* px = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 256 * 384 * 4, GL_MAP_READ_BIT);
+        if (px) Link::Get().SubmitScreens((const uint32_t*)px,
+                                          Link::Get().WantsTop() ? (const uint32_t*)px + 256 * 192 : nullptr,
+                                          false, linkCapFrame[i]);
         glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
     }
 #endif
 }
 
-// melonDS Link: hand the DS bottom screen (256x192) to the 3DS sender.
-// Software renderer: RAM framebuffer. OpenGL renderer: scale the bottom layer
-// of the output texture down to 256x192 on the GPU and read it back.
+// melonDS Link: hand the DS screens (256x192 each; the top one only while the 3DS shows it)
+// to the 3DS sender. Software renderer: RAM framebuffers. OpenGL renderer: scale both layers
+// of the output texture down to 256x192 on the GPU and read them back.
 static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
 {
     void* top = nullptr;
     void* bottom = nullptr;
     if (nds->GPU.GetFramebuffers(&top, &bottom))
     {
-        if (bottom) Link::Get().SubmitBottomScreen((const uint32_t*)bottom, true, emuFrame);
+        if (bottom) Link::Get().SubmitScreens((const uint32_t*)bottom,
+                                              Link::Get().WantsTop() ? (const uint32_t*)top : nullptr,
+                                              true, emuFrame);
         return;
     }
 #ifdef OGLRENDERER_ENABLED
@@ -334,7 +339,7 @@ static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
         glGenFramebuffers(1, &drawFb);
         glGenRenderbuffers(1, &rb);
         glBindRenderbuffer(GL_RENDERBUFFER, rb);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 256, 192);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 256, 384);   // bottom, then top
         glBindRenderbuffer(GL_RENDERBUFFER, 0);
         GLint prevPack = 0;
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
@@ -342,7 +347,7 @@ static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
         for (GLuint b : linkCapPbo)
         {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, b);
-            glBufferData(GL_PIXEL_PACK_BUFFER, 256 * 192 * 4, nullptr, GL_STREAM_READ);
+            glBufferData(GL_PIXEL_PACK_BUFFER, 256 * 384 * 4, nullptr, GL_STREAM_READ);
         }
         glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
     }
@@ -379,6 +384,13 @@ static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
     }
     glBlitFramebuffer(0, 0, w, h, 0, 0, 256, 192, GL_COLOR_BUFFER_BIT,
                       (w == 256 && h == 192) ? GL_NEAREST : GL_LINEAR);
+    // the top screen (layer 0) above it, while the 3DS shows it
+    if (Link::Get().WantsTop())
+    {
+        glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, 0, 0);
+        glBlitFramebuffer(0, 0, w, h, 0, 192, 256, 384, GL_COLOR_BUFFER_BIT,
+                          (w == 256 && h == 192) ? GL_NEAREST : GL_LINEAR);
+    }
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, drawFb);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -388,7 +400,7 @@ static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
         GLint prevPack = 0;
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, linkCapPbo[i]);
-        glReadPixels(0, 0, 256, 192, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glReadPixels(0, 0, 256, 384, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
         linkCapFence[i] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         linkCapFrame[i] = emuFrame;

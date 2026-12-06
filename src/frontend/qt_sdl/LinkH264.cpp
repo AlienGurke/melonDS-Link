@@ -28,7 +28,7 @@ bool H264Encoder::Available() {
     return true;
 }
 
-bool H264Encoder::Open(int width, int height, int fps, int bitrate) {
+bool H264Encoder::Open(int width, int height, int fps, int bitrate, int maxQp, bool thorough) {
     Close();
     if (WelsCreateSVCEncoder(&impl->enc) != 0 || !impl->enc) {
         impl->enc = nullptr;
@@ -59,9 +59,11 @@ bool H264Encoder::Open(int width, int height, int fps, int bitrate) {
     p.iNumRefFrame = 1;
     p.eSpsPpsIdStrategy = CONSTANT_ID;
     p.bPrefixNalAddingCtrl = false;
-    p.iComplexityMode = MEDIUM_COMPLEXITY;
+    p.iComplexityMode = thorough ? HIGH_COMPLEXITY : MEDIUM_COMPLEXITY;
     p.iMinQp = 8;
-    p.iMaxQp = 26; // fine detail (text) stays sharp: never coarser than this
+    // fine detail (text) stays sharp: never coarser than this (26 for the bottom screen).
+    // With the top screen too the rate control may go coarser, else it overshoots the rate
+    p.iMaxQp = maxQp;
     SSpatialLayerConfig& l = p.sSpatialLayers[0];
     l.iVideoWidth = width;
     l.iVideoHeight = height;
@@ -160,7 +162,7 @@ H264Encoder::~H264Encoder() = default;
 bool H264Encoder::Available() {
     return false;
 }
-bool H264Encoder::Open(int, int, int, int) {
+bool H264Encoder::Open(int, int, int, int, int, bool) {
     return false;
 }
 void H264Encoder::Close() {}

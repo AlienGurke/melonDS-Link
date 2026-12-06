@@ -72,6 +72,7 @@ DefaultList<int> DefaultInts =
     {"Instance*.Gdb.ARM9.Port", 3333},
 #endif
     {"LAN.HostNumPlayers", 16},
+    {"Link.TopQuality", 1},   // melonDS Link: sharper / balanced / smoother
 };
 
 RangeList IntRanges =

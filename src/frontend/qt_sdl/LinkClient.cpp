@@ -1047,6 +1047,8 @@ void Client::inputLoop(intptr_t sock, std::atomic<bool>* run)
             const bool nowOff = (pkt.flags & LINK_INPUT_NOBOTTOM) != 0;
             if (!nowOff && bottomOff.load()) videoResync = true;   // dark meanwhile: everything
             bottomOff = nowOff;
+            topWanted = (pkt.flags & LINK_INPUT_TOP) != 0;
+            zoomWanted = (pkt.flags & LINK_INPUT_ZOOM) != 0;
             if (nowIdle != idle.load())
             {
                 idle = nowIdle;
@@ -1130,22 +1132,29 @@ void Client::inputLoop(intptr_t sock, std::atomic<bool>* run)
     }
 }
 
-void Client::SubmitBottomScreen(const uint32_t* pixels, bool bgra, uint64_t emuFrame)
+void Client::SubmitScreens(const uint32_t* bottom, const uint32_t* top, bool bgra, uint64_t emuFrame)
 {
     // converted outside the lock: the sender never waits for the emulator, and back
-    static thread_local std::vector<uint16_t> conv;
-    conv.resize(256 * 192);
-    for (int i = 0; i < 256 * 192; i++)
+    static thread_local std::vector<uint16_t> conv, convTop;
+    const auto convert = [bgra](const uint32_t* pixels, std::vector<uint16_t>& out)
     {
-        uint32_t p = pixels[i];
-        uint32_t r, g, b;
-        if (bgra) { b = p & 0xFF; g = (p >> 8) & 0xFF; r = (p >> 16) & 0xFF; }
-        else      { r = p & 0xFF; g = (p >> 8) & 0xFF; b = (p >> 16) & 0xFF; }
-        conv[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-    }
+        out.resize(256 * 192);
+        for (int i = 0; i < 256 * 192; i++)
+        {
+            uint32_t p = pixels[i];
+            uint32_t r, g, b;
+            if (bgra) { b = p & 0xFF; g = (p >> 8) & 0xFF; r = (p >> 16) & 0xFF; }
+            else      { r = p & 0xFF; g = (p >> 8) & 0xFF; b = (p >> 16) & 0xFF; }
+            out[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+        }
+    };
+    convert(bottom, conv);
+    if (top) convert(top, convTop);
+    else convTop.clear();
     std::lock_guard<std::mutex> lock(frameMutex);
     if (framePending) framesOverwritten++;
     pendingFrame.swap(conv);
+    pendingTop.swap(convTop);
     pendingEmuFrame = emuFrame;
     framePending = true;
     videoCv.notify_one();
@@ -1159,6 +1168,47 @@ constexpr int kHeight = 192;
 constexpr int kTilesX = LINK_TILES_X;
 constexpr int kTiles = LINK_TILE_COUNT;
 static_assert(kTilesX * 8 == kWidth && kTiles * 64 == kWidth * kHeight, "DS screen in tiles");
+// what a picture holds (as LinkCapture in Azahar-Link): the top screen too, without the
+// bottom one. With the top screen the picture is laid out as the 3DS's screens (400x480: the
+// top screen above, the bottom one below 40 pixels in; 400x240 without the bottom one) and
+// coded 240 wide: the top framebuffer (400 rows), then the bottom one (320 rows)
+constexpr uint32_t kModeTop = 1;
+constexpr uint32_t kModeNoBottom = 4;
+constexpr int kTallW = 400;
+int tallHeight(uint32_t mode) { return (mode & kModeNoBottom) ? 240 : 480; }
+int codedHeight(uint32_t mode)
+{
+    if (!(mode & kModeTop)) return LINK_H264_HEIGHT;
+    return 400 + ((mode & kModeNoBottom) ? 0 : LINK_H264_HEIGHT);
+}
+
+// The DS screens as the 3DS's: the top one enlarged to 320x240 or 1:1 (as the 3DS shows the
+// bottom one), in the middle of its 400x240; the bottom one 1:1 in the middle of 320x240 (the
+// 3DS takes it out and enlarges it itself, as without the top screen)
+void makeTallFrame(const std::vector<uint16_t>& bottom, const std::vector<uint16_t>& top, bool zoom,
+                   bool noBottom, std::vector<uint16_t>& out)
+{
+    const int H = noBottom ? 240 : 480;
+    out.assign((size_t)kTallW * H, 0);
+    if (zoom)
+    {
+        for (int y = 0; y < 240; y++)
+        {
+            const uint16_t* src = top.data() + (y * 4 / 5) * kWidth;
+            uint16_t* dst = out.data() + y * kTallW + 40;
+            for (int x = 0; x < 320; x++) dst[x] = src[x * 4 / 5];
+        }
+    }
+    else
+    {
+        for (int y = 0; y < kHeight; y++)
+            memcpy(out.data() + (y + 24) * kTallW + 72, top.data() + y * kWidth, kWidth * 2);
+    }
+    if (noBottom) return;
+    for (int y = 0; y < kHeight; y++)
+        memcpy(out.data() + (240 + LINK_DS_OFFSET_Y + y) * kTallW + 40 + LINK_DS_OFFSET_X,
+               bottom.data() + y * kWidth, kWidth * 2);
+}
 
 // when an emulated frame was made, in ms of emulated time (the pictures' time stamps)
 uint32_t madeMs(uint64_t emuFrame)
@@ -1182,6 +1232,7 @@ void Client::videoWorker()
             if (framePending)
             {
                 frame.swap(pendingFrame);
+                topFrame.swap(pendingTop);
                 framePending = false;
                 gotFrame = true;
                 curEmuFrame = pendingEmuFrame;
@@ -1191,7 +1242,19 @@ void Client::videoWorker()
         if (gotFrame) emuClockOff = (uint32_t)nowMs() - madeMs(curEmuFrame);
         if (!haveVideoAddr) continue;
         videoStats(nowMs());
-        if (!videoWanted || lidClosed || idle || bottomOff) continue;
+        if (!videoWanted || lidClosed || idle) continue;
+        // the top screen while the 3DS shows it (New 3DS, H.264); with the bottom screen off
+        // on the 3DS only the top one
+        const bool top = topWanted && h264Capable;
+        const uint32_t mode = !top ? 0 : kModeTop | (bottomOff ? kModeNoBottom : 0);
+        if (mode != lastMode)
+        {
+            log(!top ? "video: only the bottom screen goes to the 3DS"
+                : (mode & kModeNoBottom) ? "video: the top screen goes to the 3DS, without the bottom screen"
+                : "video: the top screen goes to the 3DS too");
+            lastMode = mode;
+        }
+        if (bottomOff && !top) continue;
 
         // statistics: how many frames apart the picture changes
         if (gotFrame && frame != lastFrame)
@@ -1234,14 +1297,22 @@ void Client::videoWorker()
             {
                 h264ForceKey = true;
                 statsKeyAsks++;
+                halfKeyAsks++;
             }
             if (gotFrame)
             {
                 lastFrame = frame;
-                sendH264(frame);
+                lastTop = topFrame;
             }
-            else if (!lastFrame.empty() && h264ForceKey)
-                sendH264(lastFrame);   // a packet got lost while nothing moves: repair it
+            if (gotFrame || (!lastFrame.empty() && h264ForceKey))   // (a packet got lost while nothing moves: repair it)
+            {
+                if (!top) sendH264(lastFrame, 0);
+                else if (lastTop.size() == (size_t)(kWidth * kHeight))
+                {
+                    makeTallFrame(lastFrame, lastTop, zoomWanted, (mode & kModeNoBottom) != 0, tallFrame);
+                    sendH264(tallFrame, mode);
+                }
+            }
             continue;
         }
 
@@ -1296,10 +1367,65 @@ void Client::videoWorker()
             if ((tilesPending() || !inFlight.empty()) && nowMs() - tilesSentMs >= 30) sendTiles(lastFrame);
         }
     }
+    stopH264Sender();
 }
 
 // How long the 3DS takes to confirm a packet. The shortest of the last seconds is the
 // WiFi's own delay; how far the recent ones lie above it is the queue in front of the 3DS.
+void Client::stopH264Sender()
+{
+    if (!h264SendThread.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lock(h264SendMutex);
+        h264SendQuit = true;
+        h264SendAbort = true;
+    }
+    h264SendCv.notify_all();
+    h264SendThread.join();
+    h264SendQuit = false;
+    h264SendAbort = false;
+    h264SendHasJob = false;
+    h264SendJob.clear();
+}
+
+// Sends the packets of each frame handed over, spread out at the pace given with it (the
+// 3DS WiFi does not like bursts). Meanwhile the video thread makes the next frame.
+void Client::h264SendLoop()
+{
+    for (;;)
+    {
+        std::vector<std::vector<uint8_t>> job;
+        sockaddr_in to;
+        double pace;
+        {
+            std::unique_lock<std::mutex> lock(h264SendMutex);
+            h264SendCv.wait(lock, [this] { return h264SendHasJob || h264SendQuit; });
+            if (h264SendQuit) return;
+            job = std::move(h264SendJob);
+            h264SendJob.clear();
+            memcpy(&to, h264SendTo, sizeof(to));
+            pace = h264SendPace;
+            h264SendHasJob = false;
+        }
+        h264SendCv.notify_all();   // the slot is free for the next frame
+        const auto t0 = std::chrono::steady_clock::now();
+        size_t sentBytes = 0;
+        for (const auto& pk : job)
+        {
+            if (h264SendAbort) break;
+            {
+                std::lock_guard<std::mutex> lock(udpMutex);   // keeps udpSock alive
+                if (udpSock == -1) break;
+                sendto((sock_t)udpSock, (const char*)pk.data(), (int)pk.size(), 0, (sockaddr*)&to, sizeof(to));
+            }
+            sentBytes += pk.size();
+            const auto due = t0 + std::chrono::microseconds((long long)(sentBytes * 1e6 / pace));
+            while (std::chrono::steady_clock::now() < due && !h264SendAbort)
+                std::this_thread::yield();
+        }
+    }
+}
+
 void Client::noteAckDelay(int64_t delay, int64_t now)
 {
     if (delay < 0 || delay > 5000) return;
@@ -1426,8 +1552,20 @@ void Client::processAcks()
         {
             for (uint16_t t : p.tiles) tileLevel[t] = 255;
             // the 3DS could not repair it: it waits for a key frame
-            if (p.h264 && !p.parity) h264ForceKey = true;
-            if (p.h264) h264LossSinceKey = true;
+            // the 3DS could not repair it: it waits for a key frame - unless one went out after
+            // it already (as in Azahar-Link: switching the top screen on, the 3DS misses
+            // packets while its decoder starts anew, and each would ask for a key frame again).
+            // And for a while more repair packets go with every frame.
+            if (p.h264 && !p.parity && (int32_t)(p.seq - h264KeySeq) >= 0)
+            {
+                h264ForceKey = true;
+                h264BoostUntil = nowMs() + 20'000;
+            }
+            if (p.h264)
+            {
+                h264LossSinceKey = true;
+                halfLost++;
+            }
             statLost++;
             statsLost++;
             watchLost++;
@@ -1437,6 +1575,7 @@ void Client::processAcks()
             statReceived++;
             statsReceived++;
             watchReceived++;
+            if (p.h264) halfReceived++;
             noteAckDelay(now - p.sentMs, now);
         }
         inFlight.pop_front();
@@ -2062,20 +2201,113 @@ void toRotatedI420(const std::vector<uint16_t>& src, std::vector<uint8_t>& yuv)
     }
 }
 
+// The tables for tallToRotatedI420: Y, U, V per RGB565 value (kYuv: BT.601 TV range)
+void buildYuvLut(std::vector<uint8_t>& ly, std::vector<int32_t>& lu, std::vector<int32_t>& lv,
+                 int32_t& k13, int32_t& k23)
+{
+    int k[3][4];
+    for (int i = 0; i < 3; i++)
+    {
+        for (int j = 0; j < 3; j++)
+            k[i][j] = (int)(kYuv[i][j] * 65536.0f + (kYuv[i][j] < 0 ? -0.5f : 0.5f));
+        k[i][3] = (int)(kYuv[i][3] * 65536.0f) + 32768;
+    }
+    ly.resize(65536);
+    lu.resize(65536);
+    lv.resize(65536);
+    for (int p = 0; p < 65536; p++)
+    {
+        const int R = ((p >> 11) & 31) * 255 / 31;
+        const int G = ((p >> 5) & 63) * 255 / 63;
+        const int B = (p & 31) * 255 / 31;
+        const int y = (k[0][0] * R + k[0][1] * G + k[0][2] * B + k[0][3]) >> 16;
+        ly[p] = (uint8_t)(y < 0 ? 0 : y > 255 ? 255 : y);
+        lu[p] = k[1][0] * R + k[1][1] * G + k[1][2] * B;
+        lv[p] = k[2][0] * R + k[2][1] * G + k[2][2] * B;
+    }
+    k13 = k[1][3];
+    k23 = k[2][3];
 }
 
-// New 3DS: the bottom screen as H.264 (as in Azahar-Link). Unchanged pictures are not sent;
-// a lost packet makes the next frame a key frame (the 3DS shows nothing broken meanwhile).
-void Client::sendH264(const std::vector<uint16_t>& frame)
+// The picture with the top screen (see makeTallFrame) turned for the 3DS framebuffers as
+// I420, as in Azahar-Link: coded column c, row r = screen x r, y 239 - c; the top screen's
+// 400 rows, then the bottom one's 320. U and V: the average of each 2x2 block.
+void tallToRotatedI420(const std::vector<uint16_t>& src, uint32_t mode, std::vector<uint8_t>& yuv,
+                       const uint8_t* ty, const int32_t* tu, const int32_t* tv, int32_t k13, int32_t k23)
+{
+    const int sw = kTallW;
+    const int W = LINK_H264_WIDTH, H = codedHeight(mode);
+    yuv.resize(W * H * 3 / 2);
+    uint8_t* Y = yuv.data();
+    uint8_t* U = Y + W * H;
+    uint8_t* V = U + (W / 2) * (H / 2);
+    auto clamp8 = [](int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
+    // a column of the source, upwards: the top screen's x r, or the bottom one's x r - 400
+    auto column = [&](int r)
+    {
+        return r < 400 ? src.data() + 239 * sw + r : src.data() + (240 + 239) * sw + 40 + (r - 400);
+    };
+    for (int r = 0; r < H; r += 2)
+    {
+        const uint16_t* a = column(r);
+        const uint16_t* b = column(r + 1);
+        uint8_t* y0 = Y + r * W;
+        uint8_t* y1 = y0 + W;
+        uint8_t* u = U + (r / 2) * (W / 2);
+        uint8_t* v = V + (r / 2) * (W / 2);
+        for (int c = 0; c < W; c += 2)
+        {
+            const uint16_t p00 = *a, p10 = *b;
+            a -= sw;
+            b -= sw;
+            const uint16_t p01 = *a, p11 = *b;
+            a -= sw;
+            b -= sw;
+            y0[c] = ty[p00];
+            y0[c + 1] = ty[p01];
+            y1[c] = ty[p10];
+            y1[c + 1] = ty[p11];
+            u[c / 2] = clamp8(((tu[p00] + tu[p01] + tu[p10] + tu[p11]) / 4 + k13) >> 16);
+            v[c / 2] = clamp8(((tv[p00] + tv[p01] + tv[p10] + tv[p11]) / 4 + k23) >> 16);
+        }
+    }
+}
+
+}
+
+// New 3DS: the picture as H.264. Unchanged pictures are not sent; a lost packet makes the
+// next frame a key frame (the 3DS shows nothing broken meanwhile). mode: kMode* - with the
+// top screen `frame` is the tall picture (see makeTallFrame), else the DS bottom screen.
+void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
 {
     // spread out a bit (the 3DS WiFi does not like bursts), but quick enough that a frame
     // with its parity is there soon: 3 MB/s, 2 MB/s while many packets get lost (h264Pace)
     const double kPaceBytesPerSec = h264Pace;
-    if (frame.size() != (size_t)(kWidth * kHeight)) return;
-    const auto sendT0 = std::chrono::steady_clock::now();
+    const bool tall = (mode & kModeTop) != 0;
+    if (frame.size() != (tall ? (size_t)kTallW * tallHeight(mode) : (size_t)(kWidth * kHeight))) return;
+    // with the top screen: sharper / balanced / smoother (rate, how coarse, effort), as in
+    // Azahar-Link (only the bottom screen: as ever, unless "Smoother": coarser, less data)
+    static constexpr int kTopRate[3] = {8'000'000, 6'000'000, 4'000'000};
+    static constexpr int kTopQp[3] = {30, 34, 40};
+    const int quality = std::clamp(topQuality.load(), 0, 2);
+    const int profile = tall ? quality : quality == 2 ? 2 : -1;
+    if (h264.IsOpen() && (mode != h264Mode || profile != h264Profile))
+    {
+        // the top screen came or went (or the bottom one), or the setting changed: a new
+        // encoder (key frame)
+        h264.Close();
+        videoResync = true;
+    }
     if (videoResync.exchange(false) || !h264.IsOpen())
     {
-        if (!h264.IsOpen() && !h264.Open(LINK_H264_WIDTH, LINK_H264_HEIGHT, 60, h264Bitrate))
+        h264Mode = mode;
+        h264Profile = profile;
+        if (tall) h264Bitrate = std::min(h264Bitrate, kTopRate[profile]);
+        if (!h264.IsOpen() &&
+            !(tall ? h264.Open(LINK_H264_WIDTH, codedHeight(mode), 60, h264Bitrate, kTopQp[profile], profile == 0)
+                   : h264.Open(LINK_H264_WIDTH, LINK_H264_HEIGHT, 60,
+                               profile == 2 ? std::min(h264Bitrate, 4'000'000) : h264Bitrate,
+                               profile == 2 ? 32 : 26)))
         {
             log("video: the H.264 encoder did not start - tiles instead");
             h264Failed = true;
@@ -2109,7 +2341,10 @@ void Client::sendH264(const std::vector<uint16_t>& frame)
         int rate = h264Bitrate;
         if (loss > 0.08) rate = (int)(rate * 0.8);
         else if (loss < 0.04) rate += 250'000;
-        rate = std::clamp(rate, 2'000'000, 8'000'000);
+        // with the top screen at most what its setting allows
+        rate = std::clamp(rate, 2'000'000,
+                          (h264Mode & kModeTop) ? kTopRate[std::clamp(h264Profile, 0, 2)]
+                          : h264Profile == 2 ? 4'000'000 : 8'000'000);
         if (rate != h264Bitrate)
         {
             h264Bitrate = rate;
@@ -2121,6 +2356,52 @@ void Client::sendH264(const std::vector<uint16_t>& frame)
         statReceived = statLost = 0;
     }
 
+    // the top screen at 60 or 30 pictures a second: every 2 s by what got lost. Too much -
+    // 30 (a 30 fps game loses nothing by it); after a while without losses 60 again. Falling
+    // back soon after that makes it wait longer the next time.
+    if (tall)
+    {
+        const int64_t now = nowMs();
+        if (halfWindowMs == 0) halfWindowMs = now;
+        if (now - halfWindowMs >= 2000)
+        {
+            const uint32_t n = halfReceived + halfLost;
+            const double loss = n ? (double)halfLost / n : 0.0;
+            const bool bad = n >= 100 && (loss > 0.06 || halfKeyAsks >= 3);
+            const bool good = n < 100 || (loss < 0.02 && halfKeyAsks == 0);
+            if (!h264Half && bad)
+            {
+                h264Half = true;
+                halfSinceMs = now;
+                halfGoodWindows = 0;
+                if (fullSinceMs != 0 && now - fullSinceMs < 20'000)
+                    halfHoldMs = std::min<int64_t>(halfHoldMs * 2, 120'000);
+                log(strf("video: top screen at 30 pictures a second (%.1f %% lost, %u key frames asked for)",
+                         loss * 100.0, halfKeyAsks));
+            }
+            else if (h264Half)
+            {
+                halfGoodWindows = good ? halfGoodWindows + 1 : 0;
+                if (halfGoodWindows >= 3 && now - halfSinceMs >= halfHoldMs)
+                {
+                    h264Half = false;
+                    fullSinceMs = now;
+                    log("video: top screen at 60 pictures a second again");
+                }
+            }
+            else if (fullSinceMs != 0 && now - fullSinceMs > 60'000)
+                halfHoldMs = 10'000;   // 60 held a minute: quick again
+            halfReceived = halfLost = 0;
+            halfKeyAsks = 0;
+            halfWindowMs = now;
+        }
+    }
+    else if (h264Half)
+    {
+        h264Half = false;
+        log("video: top screen at 60 pictures a second again");
+    }
+
     bool force = h264ForceKey.exchange(false);
     const int64_t now = nowMs();
     if (!force && frame == h264Last)
@@ -2130,6 +2411,10 @@ void Client::sendH264(const std::vector<uint16_t>& frame)
         if (h264Settled || !h264LossSinceKey || now - h264ChangedMs < 250) return;
         force = true;
     }
+    // 30 a second: a new picture only every second DS frame (the one in between is
+    // skipped; if nothing follows it, it goes out with the next frame)
+    if (!force && h264Half && curEmuFrame >= h264SentEmu && curEmuFrame < h264SentEmu + 2) return;
+    h264SentEmu = curEmuFrame;
     if (frame != h264Last)
     {
         h264ChangedMs = now;
@@ -2138,7 +2423,12 @@ void Client::sendH264(const std::vector<uint16_t>& frame)
     if (force) h264Settled = true;
     h264Last = frame;
     const auto encodeT0 = std::chrono::steady_clock::now();
-    toRotatedI420(frame, h264Yuv);
+    if (tall)
+    {
+        if (yuvLutY.empty()) buildYuvLut(yuvLutY, yuvLutU, yuvLutV, yuvLutK13, yuvLutK23);
+        tallToRotatedI420(frame, mode, h264Yuv, yuvLutY.data(), yuvLutU.data(), yuvLutV.data(), yuvLutK13, yuvLutK23);
+    }
+    else toRotatedI420(frame, h264Yuv);
     bool key = false;
     if (!h264.Encode(h264Yuv.data(), force, nowMs(), h264Out, key) || h264Out.empty())
     {
@@ -2158,10 +2448,12 @@ void Client::sendH264(const std::vector<uint16_t>& frame)
         return;
     }
     // Reed-Solomon parity: any `groups` lost packets of the frame can be rebuilt on the 3DS.
-    // About half extra (small frames: as many as data packets); key frames up to 15
-    const size_t maxGroups = key ? LINK_H264_MAX_PARITY : 12;
+    // About half extra (small frames: as many as data packets); key frames up to 15, and as
+    // many as data packets for 20 s after a frame the 3DS could not repair
+    const bool busy = nowMs() < h264BoostUntil;
+    const size_t maxGroups = key || busy ? LINK_H264_MAX_PARITY : 12;
     const size_t groups = !h264Rs ? 0
-        : parts <= 2 ? std::min<size_t>(maxGroups, std::max<size_t>(2, parts))
+        : parts <= 2 || busy ? std::min<size_t>(maxGroups, std::max<size_t>(2, parts))
         : std::min<size_t>(maxGroups, std::max<size_t>(2, (parts + 1) / 2));
     // when the picture was made: the 3DS shows them as evenly paced as they were made
     uint32_t made = madeMs(curEmuFrame);
@@ -2181,9 +2473,8 @@ void Client::sendH264(const std::vector<uint16_t>& frame)
             for (size_t b = 0; b < len; b++) par[b] ^= tab[h264Out[off + b]];
         }
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    size_t sentBytes = 0;
-    std::vector<uint8_t> pk;
+    std::vector<std::vector<uint8_t>> job;
+    job.reserve(parts + groups);
     for (size_t i = 0; i < parts + groups; i++)
     {
         const bool isParity = i >= parts;
@@ -2196,28 +2487,47 @@ void Client::sendH264(const std::vector<uint16_t>& frame)
         hdr.baseSeq = isParity ? (uint32_t)(LINK_H264_PARITY | (parts << 8) | (groups << 4) | (i - parts)) : made;
         hdr.entryCount = (uint16_t)(isParity ? lastLen : len);
         hdr.flags = (uint16_t)((i << LINK_FRAME_INDEX_SHIFT) | (i + 1 == parts ? LINK_FRAME_LAST : 0) |
-                               (key ? LINK_FRAME_KEY : 0));
-        pk.resize(sizeof(hdr) + len);
+                               (key ? LINK_FRAME_KEY : 0) | (tall ? LINK_FRAME_TOP : 0) |
+                               ((mode & kModeNoBottom) ? LINK_FRAME_NOBOTTOM : 0));
+        std::vector<uint8_t>& pk = job.emplace_back(sizeof(hdr) + len);
         memcpy(pk.data(), &hdr, sizeof(hdr));
         memcpy(pk.data() + sizeof(hdr), isParity ? &parity[(i - parts) * LINK_H264_PART] : &h264Out[off], len);
-        {
-            std::lock_guard<std::mutex> lock(udpMutex);   // keeps udpSock alive
-            if (udpSock == -1) return;
-            sendto((sock_t)udpSock, (const char*)pk.data(), (int)pk.size(), 0, (sockaddr*)&to, sizeof(to));
-        }
-        SentPacket sp;
-        sp.seq = hdr.seq;
-        sp.sentMs = nowMs();
-        sp.h264 = true;
-        sp.parity = isParity;
-        sp.frameEnd = hdr.seq + (uint32_t)(parts + groups - 1 - i);
-        inFlight.push_back(std::move(sp));
-        sentBytes += pk.size();
-        auto due = t0 + std::chrono::microseconds((long long)(sentBytes * 1e6 / kPaceBytesPerSec));
-        while (std::chrono::steady_clock::now() < due && !stopRequested)
-            std::this_thread::yield();
     }
-    double tookMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sendT0).count();
+    // hand the frame to the sender thread (waits only while another frame still waits there)
+    if (!h264SendThread.joinable()) h264SendThread = std::thread([this] { h264SendLoop(); });
+    const auto w0 = std::chrono::steady_clock::now();
+    size_t sentBytes = 0;
+    {
+        std::unique_lock<std::mutex> lock(h264SendMutex);
+        h264SendCv.wait(lock, [this] { return !h264SendHasJob || stopRequested; });
+        if (stopRequested) return;
+        const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        // when it will go out: after the frame being sent now
+        const int64_t startUs = std::max(nowUs, h264SendEndUs);
+        size_t total = 0;
+        for (const auto& pk : job) total += pk.size();
+        h264SendEndUs = startUs + (int64_t)(total * 1e6 / kPaceBytesPerSec);
+        memcpy(h264SendTo, &to, sizeof(to));
+        h264SendPace = kPaceBytesPerSec;
+        for (size_t i = 0; i < job.size(); i++)
+        {
+            sentBytes += job[i].size();
+            // its receipt is judged from when it actually goes out
+            SentPacket sp;
+            sp.seq = videoSeq - (uint32_t)(job.size() - i);
+            sp.sentMs = (startUs + (int64_t)(sentBytes * 1e6 / kPaceBytesPerSec)) / 1000;
+            sp.h264 = true;
+            sp.parity = i >= parts;
+            sp.frameEnd = videoSeq - 1;
+            inFlight.push_back(std::move(sp));
+        }
+        if (key) h264KeySeq = videoSeq - (uint32_t)job.size();   // its first packet
+        h264SendJob = std::move(job);
+        h264SendHasJob = true;
+    }
+    h264SendCv.notify_all();
+    double tookMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
     statsSendMs += tookMs;
     statsSendMaxMs = std::max(statsSendMaxMs, tookMs);
     statsFrames++;

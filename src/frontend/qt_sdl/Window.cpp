@@ -802,6 +802,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             {
                 Link::Get().optionTile20 = false;
                 Link::Get().optionH264 = globalCfg.GetBool("Link.H264");
+                Link::Get().topQuality = std::clamp(globalCfg.GetInt("Link.TopQuality"), 0, 2);
                 Link::Get().wifiPrio = std::clamp(globalCfg.GetInt("Link.WifiPrio"), 0, 2);
                 connect(videoMenu, &QMenu::aboutToShow, this, [this, videoMenu]
                 {
@@ -822,6 +823,24 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                         {
                             Link::Get().optionH264 = v;
                             globalCfg.SetBool("Link.H264", v);
+                            Config::Save();
+                        });
+                    }
+                    // sharper / balanced / smoother (as in Azahar-Link; video only for now:
+                    // with the top screen, and "Smoother" for the bottom one alone)
+                    QMenu* quality = videoMenu->addMenu(Link::Tr("menu.video.quality"));
+                    auto* qgroup = new QActionGroup(quality);
+                    static const char* qkeys[] = {"menu.video.quality.0", "menu.video.quality.1", "menu.video.quality.2"};
+                    for (int q = 0; q < 3; q++)
+                    {
+                        QAction* a = quality->addAction(Link::Tr(qkeys[q]));
+                        a->setCheckable(true);
+                        a->setChecked(Link::Get().topQuality == q);
+                        qgroup->addAction(a);
+                        connect(a, &QAction::triggered, this, [this, q]
+                        {
+                            Link::Get().topQuality = q;
+                            globalCfg.SetInt("Link.TopQuality", q);
                             Config::Save();
                         });
                     }

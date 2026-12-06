@@ -23,8 +23,10 @@ public:
     /// Whether this build has an H.264 encoder at all.
     static bool Available();
 
-    /// width/height of the coded picture (multiples of 16), bits per second.
-    bool Open(int width, int height, int fps, int bitrate);
+    /// width/height of the coded picture (multiples of 16), bits per second. `maxQp`: how
+    /// coarse it may get (higher: holds the rate better, less sharp); `thorough`: more
+    /// effort for the same size (sharper).
+    bool Open(int width, int height, int fps, int bitrate, int maxQp = 26, bool thorough = false);
     void Close();
     bool IsOpen() const;
     void SetBitrate(int bitrate);

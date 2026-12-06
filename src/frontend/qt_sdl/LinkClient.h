@@ -86,11 +86,11 @@ public:
     // latest input from the 3DS; invalid if nothing arrived for 500 ms
     InputSnapshot GetInput();
 
-    // DS bottom screen for the 3DS. `pixels` is 256x192, 32 bit per pixel;
-    // bgra=true: bytes B,G,R,A (software renderer), false: R,G,B,A (OpenGL).
-    // emuFrame: the emulated frame it belongs to (counts up by one per frame).
+    // DS screens for the 3DS. `bottom` and `top` are 256x192, 32 bit per pixel (`top` may
+    // be null: not captured); bgra=true: bytes B,G,R,A (software renderer), false: R,G,B,A
+    // (OpenGL). emuFrame: the emulated frame they belong to (counts up by one per frame).
     // Cheap: converts and hands the frame to the sender thread.
-    void SubmitBottomScreen(const uint32_t* pixels, bool bgra, uint64_t emuFrame);
+    void SubmitScreens(const uint32_t* bottom, const uint32_t* top, bool bgra, uint64_t emuFrame);
 
     // settings (3DS Link menu)
     std::atomic<bool> optionTile20 { false };   // 20 pictures a second for 30 fps games too
@@ -98,7 +98,10 @@ public:
     std::atomic<bool> optionH264 { true };      // bottom screen as H.264 on a New 3DS
     // this build can send H.264 (OpenH264 is in it)
     static bool H264Available() { return H264Encoder::Available(); }
-    bool WantsVideo() const { return state.load() == State::Connected && videoWanted.load() && !bottomOff.load() && !lidClosed.load() && !idle.load(); }
+    bool WantsVideo() const { return state.load() == State::Connected && videoWanted.load() && (!bottomOff.load() || WantsTop()) && !lidClosed.load() && !idle.load(); }
+    // the 3DS shows the top screen as well (New 3DS, H.264)
+    bool WantsTop() const { return topWanted.load() && h264Capable.load(); }
+    std::atomic<int> topQuality { 1 };          // sharper / balanced (default) / smoother
 
     // messages for the on-screen display (connected, lost, ...)
     bool PopMessage(std::string& msg);
@@ -195,7 +198,7 @@ private:
     void closeSockets();
     void videoWorker();
     void sendTiles(const std::vector<uint16_t>& frame);
-    void sendH264(const std::vector<uint16_t>& frame);
+    void sendH264(const std::vector<uint16_t>& frame, uint32_t mode);
     void inputLoop(intptr_t sock, std::atomic<bool>* run);
     static std::string markQos(intptr_t sock, const void* toSockaddrIn, bool voice, bool background);
 
@@ -230,6 +233,8 @@ private:
     std::atomic<bool> resumeWanted { false };
     std::atomic<bool> videoWanted { true };   // bottom screen picture on (3DS setting)
     std::atomic<bool> bottomOff { false };    // ... off after all (LINK_INPUT_NOBOTTOM)
+    std::atomic<bool> topWanted { false };    // the top screen too (LINK_INPUT_TOP)
+    std::atomic<bool> zoomWanted { true };    // the DS picture enlarged on the 3DS (LINK_INPUT_ZOOM)
     std::atomic<bool> lidClosed { false };    // closed (and awake): nobody sees the picture
     std::atomic<bool> idle { false };         // Azahar is the active emulator on the 3DS
     std::atomic<uint32_t> options { 0 };      // LINK_OPT_* last sent
@@ -246,6 +251,7 @@ private:
     std::mutex frameMutex;                   // the waiting frame
     std::condition_variable videoCv;
     std::vector<uint16_t> pendingFrame;     // 256x192 RGB565
+    std::vector<uint16_t> pendingTop;       // the top screen (empty: not captured)
     uint64_t pendingEmuFrame = 0;
     bool framePending = false;
     std::atomic<uint32_t> framesOverwritten { 0 };  // came while the last one still waited
@@ -313,6 +319,33 @@ private:
     std::vector<uint16_t> h264Last;
     std::vector<uint8_t> h264Yuv, h264Out;
     uint64_t statsKeys = 0, statsKeyAsks = 0;
+    // with the top screen (as in Azahar-Link): the picture as the 3DS's screens (see sendH264)
+    std::vector<uint16_t> topFrame, lastTop, tallFrame;
+    uint32_t lastMode = 0;                    // what the last picture held (kMode*)
+    uint32_t h264Mode = 0;                    // what the encoder was opened for
+    int h264Profile = -1;                     // ... with this quality
+    bool h264Half = false;                    // the top screen at 30 pictures a second
+    uint32_t halfReceived = 0, halfLost = 0, halfKeyAsks = 0;
+    int64_t halfWindowMs = 0, halfSinceMs = 0, fullSinceMs = 0, halfHoldMs = 10'000;
+    int halfGoodWindows = 0;
+    uint64_t h264SentEmu = 0;
+    uint32_t h264KeySeq = 0;                  // the first packet of the last key frame
+    int64_t h264BoostUntil = 0;               // more repair packets until then
+    std::vector<uint8_t> yuvLutY;
+    std::vector<int32_t> yuvLutU, yuvLutV;
+    int32_t yuvLutK13 = 0, yuvLutK23 = 0;
+    // the packets of a frame go out in their own thread (meanwhile the next one is made)
+    void h264SendLoop();
+    void stopH264Sender();
+    std::thread h264SendThread;
+    std::mutex h264SendMutex;
+    std::condition_variable h264SendCv;
+    std::vector<std::vector<uint8_t>> h264SendJob;
+    bool h264SendHasJob = false, h264SendQuit = false;
+    std::atomic<bool> h264SendAbort { false };
+    uint8_t h264SendTo[16] = {};
+    double h264SendPace = 3.0e6;
+    int64_t h264SendEndUs = 0;
 
     // steady picture rate (tiles every tileDiv-th DS frame), see tilePace
     bool tileDivFits(int d) const;
