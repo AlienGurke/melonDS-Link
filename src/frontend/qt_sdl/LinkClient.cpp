@@ -2110,7 +2110,10 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
         // 30), with room to spare - else the steady rate halves. What moves comes coarser then
         // and gets exact once it stands still.
         constexpr double kTopFps[3] = {15.0, 30.0, 30.0};
-        constexpr double kTopShare[3] = {0.75, 0.55, 0.45};
+        // (0.75/0.55/0.45 before: at 1.5-2 MB/s the 3DS's WiFi built up queues -
+        // receipts after 30-60 ms instead of ~6, pauses of 0.3-0.6 s, then everything
+        // coarse at once; a bit less data per picture keeps it out of that)
+        constexpr double kTopShare[3] = {0.60, 0.45, 0.35};
         const int q = std::clamp(topQuality.load(), 0, 2);
         window = kTopShare[q] / kTopFps[q];
     }
