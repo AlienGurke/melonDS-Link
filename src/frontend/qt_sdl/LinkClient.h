@@ -100,7 +100,7 @@ public:
     static bool H264Available() { return H264Encoder::Available(); }
     bool WantsVideo() const { return state.load() == State::Connected && videoWanted.load() && (!bottomOff.load() || WantsTop()) && !lidClosed.load() && !idle.load(); }
     // the 3DS shows the top screen as well (New 3DS, H.264)
-    bool WantsTop() const { return topWanted.load() && h264Capable.load(); }
+    bool WantsTop() const { return topWanted.load() && (h264Capable.load() || tileTop.load()); }
     std::atomic<int> topQuality { 1 };          // sharper / balanced (default) / smoother
 
     // messages for the on-screen display (connected, lost, ...)
@@ -197,7 +197,7 @@ private:
     void pushMessage(const std::string& msg);
     void closeSockets();
     void videoWorker();
-    void sendTiles(const std::vector<uint16_t>& frame);
+    void sendTiles(const std::vector<uint16_t>& frame, uint32_t mode);
     void sendH264(const std::vector<uint16_t>& frame, uint32_t mode);
     void inputLoop(intptr_t sock, std::atomic<bool>* run);
     static std::string markQos(intptr_t sock, const void* toSockaddrIn, bool voice, bool background);
@@ -296,6 +296,9 @@ private:
     bool tileRs = false;                    // parity packets
     bool tileTs = false;                    // time stamps: it paces the pictures by them
     bool tileLz4 = false, tileLz4x = false; // LZ4 packed packets (x: with the packed size)
+    std::atomic<bool> tileTop { false };    // the top screen as tiles too (LINK_VIDCAP_TILE_TOP)
+    bool tilesTopOn = false;                // the last tile picture held the top screen
+    bool tilesBottomOn = true;              // ... and the bottom one
     std::atomic<bool> echoOk { false };     // it measures the input round trip
     std::atomic<uint32_t> emuClockOff { 0 };// our clock - the newest picture's time stamp
 

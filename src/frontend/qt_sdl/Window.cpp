@@ -826,8 +826,8 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                             Config::Save();
                         });
                     }
-                    // sharper / balanced / smoother (as in Azahar-Link; video only for now:
-                    // with the top screen, and "Smoother" for the bottom one alone)
+                    // sharper / balanced / smoother (as in Azahar-Link): with the top screen
+                    // (video and tiles), and "Smoother" for the bottom one alone (video)
                     QMenu* quality = videoMenu->addMenu(Link::Tr("menu.video.quality"));
                     auto* qgroup = new QActionGroup(quality);
                     static const char* qkeys[] = {"menu.video.quality.0", "menu.video.quality.1", "menu.video.quality.2"};
