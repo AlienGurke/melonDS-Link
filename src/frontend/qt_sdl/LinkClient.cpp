@@ -2067,9 +2067,8 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
     const auto inPicture = [&](int t) { return t < kTiles ? withBottom : withTop; };
     // with the top screen, moving tiles that do not fit go as BC1 (close to the picture)
     // instead of half size (as in Azahar-Link; the 3DS knows it from the layout entry)
-    // (off for now: here the encoding runs in one thread, unlike Azahar-Link - back once it
-    // is measured not to cost pictures)
-    const bool bc1 = false && tileBc1 && tileTop;
+    // (encoded on several cores, see the degrade step - in one thread it cost pictures)
+    const bool bc1 = tileBc1 && tileTop;
 
     // adapt the data rate: more while the WiFi keeps up, less when packets get lost
     if (statReceived + statLost >= 30)
@@ -2153,6 +2152,34 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
         std::vector<size_t> idx(must.size());
         for (size_t i = 0; i < idx.size(); i++) idx[i] = i;
         std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return must[a].size > must[b].size; });
+        if (level == 1 && bc1)
+        {
+            // which ones is known from the sizes alone (a coarse tile is always 32 bytes); the
+            // BC1 encoding of them then runs on several cores (as in Azahar-Link)
+            std::vector<size_t> pick;
+            for (size_t i : idx)
+            {
+                if (total <= budget) break;
+                if (must[i].level >= 1) continue;
+                total = total - must[i].size + 32;
+                pick.push_back(i);
+            }
+            const size_t n = pick.size();
+            const unsigned workers = n < 64 ? 1u : std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
+            auto work = [&](unsigned w)
+            {
+                for (size_t k = w; k < n; k += workers)
+                {
+                    EncTile& e = must[pick[k]];
+                    makeLevel(e, &frame[tileBase(e.t)], 1, tileStride(e.t), true);
+                }
+            };
+            std::vector<std::thread> pool;
+            for (unsigned w = 1; w < workers; w++) pool.emplace_back(work, w);
+            work(0);
+            for (auto& th : pool) th.join();
+            continue;
+        }
         for (size_t i : idx)
         {
             if (total <= budget) break;
