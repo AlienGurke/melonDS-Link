@@ -332,7 +332,7 @@ private:
     bool audioStretchUsed = false;
     double audioStretchRatio = 1.0;
     std::unique_ptr<soundtouch::SoundTouch> audioStretch;
-    std::vector<s16> audioStretchIn;
+    std::vector<int16_t> audioStretchIn;
     bool audioMutedByWindowFocus;
     SDL_cond* audioSyncCond;
     SDL_mutex* audioSyncLock;
