@@ -869,6 +869,7 @@ void Client::worker(std::string host)
             tileLz4 = (c & LINK_VIDCAP_TILE_LZ4) != 0;
             tileLz4x = (c & LINK_VIDCAP_TILE_LZ4X) != 0;
             tileTop = (c & LINK_VIDCAP_TILE_TOP) != 0;
+            tileBc1 = (c & LINK_VIDCAP_TILE_BC1) != 0;
             echoOk = (c & LINK_VIDCAP_ECHO) != 0;
             h264Supported = H264Encoder::Available() && (c & LINK_VIDCAP_H264) != 0;
             h264Rs = h264Supported && (c & LINK_VIDCAP_H264_RS) != 0;
@@ -1756,6 +1757,124 @@ void encodeReduced(const uint16_t* src, int block, uint16_t* out, int stride)
         }
 }
 
+// (as in Azahar-Link)
+// BC1 (see LINK_VIDCAP_TILE_BC1): (2a + b) / 3 per channel, exactly as the 3DS does it
+uint16_t bc1Mix(uint16_t a, uint16_t b) {
+    const unsigned r = (2 * (a >> 11) + (b >> 11)) / 3;
+    const unsigned g = (2 * ((a >> 5) & 63) + ((b >> 5) & 63)) / 3;
+    const unsigned bl = (2 * (a & 31) + (b & 31)) / 3;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+// the indices for a block with these two colours; returns the error (red and blue count
+// twice: 5 bits against green's 6)
+unsigned bc1Indices(const int (&px)[16][3], uint16_t c0, uint16_t c1, uint32_t& idx) {
+    const uint16_t pal[4] = {c0, c1, bc1Mix(c0, c1), bc1Mix(c1, c0)};
+    int pc[4][3];
+    for (int k = 0; k < 4; k++) {
+        pc[k][0] = pal[k] >> 11;
+        pc[k][1] = (pal[k] >> 5) & 63;
+        pc[k][2] = pal[k] & 31;
+    }
+    unsigned err = 0;
+    idx = 0;
+    for (int i = 0; i < 16; i++) {
+        unsigned best = ~0u;
+        uint32_t bk = 0;
+        for (uint32_t k = 0; k < 4; k++) {
+            const int dr = (px[i][0] - pc[k][0]) * 2, dg = px[i][1] - pc[k][1],
+                      db = (px[i][2] - pc[k][2]) * 2;
+            const unsigned d = (unsigned)(dr * dr + dg * dg + db * db);
+            if (d < best) {
+                best = d;
+                bk = k;
+            }
+        }
+        err += best;
+        idx |= bk << (2 * i);
+    }
+    return err;
+}
+
+// one 4x4 block (rows `stride` apart) as BC1: 8 bytes
+void encodeBc1Block(const uint16_t* src, int stride, uint8_t* out) {
+    int px[16][3];
+    for (int i = 0; i < 16; i++) {
+        const uint16_t c = src[(i / 4) * stride + (i % 4)];
+        px[i][0] = c >> 11;
+        px[i][1] = (c >> 5) & 63;
+        px[i][2] = c & 31;
+    }
+    // the two pixels furthest apart as the ends
+    int ia = 0, ib = 0, widest = -1;
+    for (int a = 0; a < 16; a++) {
+        for (int b = a + 1; b < 16; b++) {
+            const int dr = (px[a][0] - px[b][0]) * 2, dg = px[a][1] - px[b][1],
+                      db = (px[a][2] - px[b][2]) * 2;
+            const int d = dr * dr + dg * dg + db * db;
+            if (d > widest) {
+                widest = d;
+                ia = a;
+                ib = b;
+            }
+        }
+    }
+    const auto pack = [](double r, double g, double b) {
+        const int ri = std::clamp((int)(r + 0.5), 0, 31);
+        const int gi = std::clamp((int)(g + 0.5), 0, 63);
+        const int bi = std::clamp((int)(b + 0.5), 0, 31);
+        return (uint16_t)((ri << 11) | (gi << 5) | bi);
+    };
+    uint16_t c0 = pack(px[ia][0], px[ia][1], px[ia][2]);
+    uint16_t c1 = pack(px[ib][0], px[ib][1], px[ib][2]);
+    uint32_t idx;
+    unsigned err = bc1Indices(px, c0, c1, idx);
+    // then the ends that fit these indices best (least squares), twice, if that is closer
+    for (int pass = 0; pass < 2 && err > 0; pass++) {
+        static constexpr double kW[4] = {1.0, 0.0, 2.0 / 3.0, 1.0 / 3.0};
+        double aa = 0, ab = 0, bb = 0, x[3] = {}, y[3] = {};
+        for (int i = 0; i < 16; i++) {
+            const double w = kW[(idx >> (2 * i)) & 3];
+            aa += w * w;
+            ab += w * (1 - w);
+            bb += (1 - w) * (1 - w);
+            for (int ch = 0; ch < 3; ch++) {
+                x[ch] += w * px[i][ch];
+                y[ch] += (1 - w) * px[i][ch];
+            }
+        }
+        const double det = aa * bb - ab * ab;
+        if (det < 1e-6) {
+            break;
+        }
+        double e0[3], e1[3];
+        for (int ch = 0; ch < 3; ch++) {
+            e0[ch] = (x[ch] * bb - y[ch] * ab) / det;
+            e1[ch] = (y[ch] * aa - x[ch] * ab) / det;
+        }
+        const uint16_t n0 = pack(e0[0], e0[1], e0[2]), n1 = pack(e1[0], e1[1], e1[2]);
+        uint32_t nidx;
+        const unsigned nerr = bc1Indices(px, n0, n1, nidx);
+        if (nerr >= err) {
+            break;
+        }
+        c0 = n0;
+        c1 = n1;
+        idx = nidx;
+        err = nerr;
+    }
+    memcpy(out, &c0, 2);
+    memcpy(out + 2, &c1, 2);
+    memcpy(out + 4, &idx, 4);
+}
+
+// an 8x8 tile as BC1: four blocks (top left, top right, bottom left, bottom right), 32 bytes
+void encodeBc1(const uint16_t* src, int stride, uint8_t* out) {
+    for (int blk = 0; blk < 4; blk++) {
+        encodeBc1Block(src + (blk >> 1) * 4 * stride + (blk & 1) * 4, stride, out + blk * 8);
+    }
+}
+
 struct EncTile
 {
     int t;
@@ -1765,7 +1884,8 @@ struct EncTile
     uint8_t data[128];
 };
 
-void makeLevel(EncTile& e, const uint16_t* src, uint8_t level, int stride)
+// bc1: level 1 as BC1 instead of half the resolution (LINK_VIDCAP_TILE_BC1, with the top screen)
+void makeLevel(EncTile& e, const uint16_t* src, uint8_t level, int stride, bool bc1 = false)
 {
     e.level = level;
     if (level == 0)
@@ -1773,11 +1893,15 @@ void makeLevel(EncTile& e, const uint16_t* src, uint8_t level, int stride)
         e.type = encodeTile(src, e.data, e.size, stride);
         return;
     }
-    uint16_t px[16];
-    encodeReduced(src, level == 1 ? 2 : 4, px, stride);
     e.type = level == 1 ? LINK_TILE_HALF : LINK_TILE_QUARTER;
     e.size = level == 1 ? 32 : 8;
-    memcpy(e.data, px, e.size);
+    if (level == 1 && bc1) encodeBc1(src, stride, e.data);
+    else
+    {
+        uint16_t px[16];
+        encodeReduced(src, level == 1 ? 2 : 4, px, stride);
+        memcpy(e.data, px, e.size);
+    }
     // exact encodings that are already tiny are never worth reducing
     uint8_t tmp[128];
     size_t exactSize;
@@ -1940,6 +2064,9 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
     tilesTopOn = withTop;
     tilesBottomOn = withBottom;
     const auto inPicture = [&](int t) { return t < kTiles ? withBottom : withTop; };
+    // with the top screen, moving tiles that do not fit go as BC1 (close to the picture)
+    // instead of half size (as in Azahar-Link; the 3DS knows it from the layout entry)
+    const bool bc1 = tileBc1 && tileTop;
 
     // adapt the data rate: more while the WiFi keeps up, less when packets get lost
     if (statReceived + statLost >= 30)
@@ -2029,7 +2156,7 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
             EncTile& e = must[i];
             if (e.level >= level) continue;
             size_t before = e.size;
-            makeLevel(e, &frame[tileBase(e.t)], level, tileStride(e.t));
+            makeLevel(e, &frame[tileBase(e.t)], level, tileStride(e.t), bc1);
             total = total - before + e.size;
         }
     }
@@ -2049,7 +2176,7 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
         EncTile e;
         e.t = t;
         makeLevel(e, &frame[tileBase(t)], 0, tileStride(t));
-        if (2 + e.size > room && tileLevel[t] == 2) makeLevel(e, &frame[tileBase(t)], 1, tileStride(t));   // at least one step sharper
+        if (2 + e.size > room && tileLevel[t] == 2) makeLevel(e, &frame[tileBase(t)], 1, tileStride(t), bc1);   // at least one step sharper
         if (2 + e.size > room || (e.level >= tileLevel[t] && !isRefresh[t])) continue;
         room -= 2 + e.size;
         extra.push_back(e);
@@ -2128,7 +2255,8 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
     if (tileTop)
     {
         // what the picture holds (the 3DS shows the top screen from it; 0: only the bottom)
-        const uint32_t layout = !withTop ? 0 : LINK_FRAME_TOP | (withBottom ? 0 : LINK_FRAME_NOBOTTOM);
+        const uint32_t layout = (!withTop ? 0 : LINK_FRAME_TOP | (withBottom ? 0 : LINK_FRAME_NOBOTTOM)) |
+                                (bc1 ? LINK_FRAME_BC1 : 0u);
         if (cur.empty()) cur.resize(sizeof(LinkFramePacket));
         size_t off = cur.size();
         cur.resize(off + 6);

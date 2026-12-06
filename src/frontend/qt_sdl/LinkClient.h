@@ -297,6 +297,7 @@ private:
     bool tileTs = false;                    // time stamps: it paces the pictures by them
     bool tileLz4 = false, tileLz4x = false; // LZ4 packed packets (x: with the packed size)
     std::atomic<bool> tileTop { false };    // the top screen as tiles too (LINK_VIDCAP_TILE_TOP)
+    bool tileBc1 = false;                   // coarse tiles as BC1 (LINK_VIDCAP_TILE_BC1)
     bool tilesTopOn = false;                // the last tile picture held the top screen
     bool tilesBottomOn = true;              // ... and the bottom one
     std::atomic<bool> echoOk { false };     // it measures the input round trip
