@@ -1418,29 +1418,6 @@ void Client::videoWorker()
 
 // How long the 3DS takes to confirm a packet. The shortest of the last seconds is the
 // WiFi's own delay; how far the recent ones lie above it is the queue in front of the 3DS.
-// The time stamp of a picture (the 3DS shows them as evenly as they were made): the emulated
-// time - but while melonDS fast forwards the clock, going on from the last stamp. By the
-// emulated time the 3DS held the pictures back to that pace and dropped most (fast forward
-// looked like ~30 pictures a second). Decided by melonDS's fast forward only: guessing it from
-// the pictures' timing (the first try) took normal play for fast forward again and again -
-// the 3DS then started anew each time, a steady stutter.
-uint32_t Client::pictureMs(uint64_t emuFrame)
-{
-    const int64_t now = nowMs();
-    const bool fast = emuFastForward.load();
-    if (fast != pictureFast)
-    {
-        pictureFast = fast;
-        pictureRealBase = now;
-        pictureStampBase = pictureLastStamp;
-        log(fast ? "video: fast forward - pictures by the clock" : "video: normal speed again");
-    }
-    const uint32_t stamp = pictureFast ? (pictureStampBase + (uint32_t)(now - pictureRealBase)) & 0x7FFFFFFFu
-                                       : madeMs(emuFrame);
-    pictureLastStamp = stamp;
-    return stamp;
-}
-
 void Client::stopH264Sender()
 {
     if (!h264SendThread.joinable()) return;
@@ -2090,7 +2067,9 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
     const auto inPicture = [&](int t) { return t < kTiles ? withBottom : withTop; };
     // with the top screen, moving tiles that do not fit go as BC1 (close to the picture)
     // instead of half size (as in Azahar-Link; the 3DS knows it from the layout entry)
-    const bool bc1 = tileBc1 && tileTop;
+    // (off for now: here the encoding runs in one thread, unlike Azahar-Link - back once it
+    // is measured not to cost pictures)
+    const bool bc1 = false && tileBc1 && tileTop;
 
     // adapt the data rate: more while the WiFi keeps up, less when packets get lost
     if (statReceived + statLost >= 30)
@@ -2264,7 +2243,7 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
     if (tileTs)
     {
         // when the picture was made: the 3DS shows them as evenly paced as they were made
-        uint32_t made = pictureMs(tileSendEmu);
+        uint32_t made = madeMs(tileSendEmu);
         if (made == 0) made = 1;
         // nothing changed (only sharper previews, refreshes): the time of the picture it
         // belongs to - the 3DS then does not count it as a new picture in its pacing
@@ -2664,9 +2643,6 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     // 30 a second: a new picture only every second DS frame (the one in between is
     // skipped; if nothing follows it, it goes out with the next frame)
     if (!force && h264Half && curEmuFrame >= h264SentEmu && curEmuFrame < h264SentEmu + 2) return;
-    // fast forward: the 3DS shows 60 a second at most - the ones in between are skipped
-    if (!force && pictureFast && now - h264SentRealMs < 12) return;
-    h264SentRealMs = now;
     h264SentEmu = curEmuFrame;
     if (frame != h264Last)
     {
@@ -2709,7 +2685,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         : parts <= 2 || busy ? std::min<size_t>(maxGroups, std::max<size_t>(2, parts))
         : std::min<size_t>(maxGroups, std::max<size_t>(2, (parts + 1) / 2));
     // when the picture was made: the 3DS shows them as evenly paced as they were made
-    uint32_t made = pictureMs(curEmuFrame);
+    uint32_t made = madeMs(curEmuFrame);
     if (made == 0) made = 1;
     const size_t lastLen = h264Out.size() - (parts - 1) * LINK_H264_PART;
     std::vector<uint8_t> parity(groups * LINK_H264_PART, 0);

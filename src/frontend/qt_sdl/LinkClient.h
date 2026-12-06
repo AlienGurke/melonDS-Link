@@ -236,7 +236,6 @@ private:
     std::atomic<bool> topWanted { false };    // the top screen too (LINK_INPUT_TOP)
 public:
     std::atomic<bool> ffMute { false };       // no sound while fast forwarding (LINK_INPUT_FFMUTE)
-    std::atomic<bool> emuFastForward { false }; // melonDS fast forwards (set by the emulator)
 private:
     std::atomic<int> topSize { 1 };           // the top DS screen on the 3DS: 0 1:1, 1 enlarged, 2 full screen
     std::atomic<bool> lidClosed { false };    // closed (and awake): nobody sees the picture
@@ -337,14 +336,6 @@ private:
     int64_t halfWindowMs = 0, halfSinceMs = 0, fullSinceMs = 0, halfHoldMs = 10'000;
     int halfGoodWindows = 0;
     uint64_t h264SentEmu = 0;
-    // fast forward: the pictures' time stamps go by the clock instead (see pictureMs), and
-    // H.264 sends at most 60 a second
-    uint32_t pictureMs(uint64_t emuFrame);
-    bool pictureFast = false;
-    double pictureSpeed = 1.0;
-    int64_t pictureLastReal = 0, pictureRealBase = 0, h264SentRealMs = 0;
-    double pictureLastEmuMs = 0;
-    uint32_t pictureStampBase = 0, pictureLastStamp = 0;
     uint32_t h264KeySeq = 0;                  // the first packet of the last key frame
     int64_t h264BoostUntil = 0;               // more repair packets until then
     std::vector<uint8_t> yuvLutY;
