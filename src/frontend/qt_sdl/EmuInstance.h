@@ -29,6 +29,11 @@
 #include "Config.h"
 #include "SaveManager.h"
 
+#include <memory>
+#include <vector>
+
+namespace soundtouch { class SoundTouch; }
+
 const int kMaxWindows = 4;
 
 enum
@@ -321,6 +326,13 @@ private:
     float audioSampleFrac;
     bool audioMutedToggle;
     bool audioMutedByFastForward;
+    // melonDS Link: while fast forwarding the sound goes through SoundTouch - faster, at the
+    // same pitch, without crackling (as Azahar's audio stretching)
+    volatile bool audioFastForward = false;
+    bool audioStretchUsed = false;
+    double audioStretchRatio = 1.0;
+    std::unique_ptr<soundtouch::SoundTouch> audioStretch;
+    std::vector<s16> audioStretchIn;
     bool audioMutedByWindowFocus;
     SDL_cond* audioSyncCond;
     SDL_mutex* audioSyncLock;

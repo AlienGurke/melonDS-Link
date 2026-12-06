@@ -24,6 +24,8 @@
 
 #include "mic_blow.h"
 #include "LinkClient.h"
+#include <SoundTouch.h>
+#include <cmath>
 
 using namespace melonDS;
 
@@ -133,6 +135,7 @@ void EmuInstance::toggleAudioMute()
 
 void EmuInstance::updateFastForwardMute(bool fastForward)
 {
+    audioFastForward = fastForward;
     // (melonDS Link: or as set on the 3DS, while it is connected)
     audioMutedByFastForward = fastForward && (globalCfg.GetBool("MuteFastForward") ||
                                               (Link::Get().GetState() == Link::State::Connected && Link::Get().ffMute));
@@ -169,6 +172,59 @@ void EmuInstance::audioCallback(void* data, Uint8* stream, int len)
 
     double skew = std::max(inst->targetFPS / INTERNAL_FRAME_RATE, 0.5);
     inst->nds->SPU.SetOutputSkew(skew);
+
+    // melonDS Link: fast forward - everything the emulator made since goes through SoundTouch,
+    // which plays it faster at the same pitch (the tempo as in Azahar's TimeStretcher: what
+    // came in against what goes out, kept so that SoundTouch holds about 1/8 s)
+    if (inst->audioFastForward)
+    {
+        if (!inst->audioStretch)
+        {
+            inst->audioStretch = std::make_unique<soundtouch::SoundTouch>();
+            inst->audioStretch->setChannels(2);
+            inst->audioStretch->setSampleRate(inst->audioFreq);
+            inst->audioStretch->setPitch(1.0);
+            inst->audioStretch->setTempo(1.0);
+        }
+        inst->audioStretchUsed = true;
+        SDL_LockMutex(inst->audioSyncLock);
+        int avail = std::min(inst->nds->SPU.GetOutputSize(), 32768);
+        inst->audioStretchIn.resize((size_t)std::max(avail, 1) * 2);
+        int num_in = avail > 0 ? inst->nds->SPU.ReadOutput(inst->audioStretchIn.data(), avail) : 0;
+        SDL_CondSignal(inst->audioSyncCond);
+        SDL_UnlockMutex(inst->audioSyncLock);
+
+        soundtouch::SoundTouch& st = *inst->audioStretch;
+        const double timeDelta = (double)len / inst->audioFreq;
+        double ratio = (double)std::max(num_in, 1) / len;
+        const double backlog = st.numSamples() / (inst->audioFreq * 0.25);
+        if (backlog > 4.0) num_in = 0;   // far too much waiting: take nothing more for now
+        const double tweak = (backlog - 0.5) * (timeDelta / 0.050);
+        ratio *= std::pow(1.0 + 2.0 * tweak, tweak < 0 ? 3.0 : 1.0);
+        const double lpf = 1.0 - std::exp(-timeDelta / 0.712);
+        inst->audioStretchRatio += lpf * (ratio - inst->audioStretchRatio);
+        inst->audioStretchRatio = std::clamp(inst->audioStretchRatio, 0.05, 16.0);
+        st.setTempo(inst->audioStretchRatio);
+        if (num_in > 0) st.putSamples(inst->audioStretchIn.data(), (unsigned)num_in);
+        int got = (int)st.receiveSamples((s16*)stream, (unsigned)len);
+        if (got < len) memset((s16*)stream + got * 2, 0, (size_t)(len - got) * sizeof(s16) * 2);
+
+        if (inst->audioMutedByWindowFocus || inst->audioMutedToggle || inst->audioMutedByFastForward)
+            memset(stream, 0, len * sizeof(s16) * 2);
+        else if (inst->audioVolume < 256)
+        {
+            s16* samples = (s16*)stream;
+            for (int i = 0; i < len * 2; i++) samples[i] = ((s32)samples[i] * inst->audioVolume) >> 8;
+        }
+        return;
+    }
+    if (inst->audioStretchUsed)
+    {
+        // back to normal speed: nothing of the fast part afterwards
+        inst->audioStretch->clear();
+        inst->audioStretchUsed = false;
+        inst->audioStretchRatio = 1.0;
+    }
 
     int len_in = inst->audioGetNumSamplesOut(len);
     if (len_in > inst->audioBufSize) len_in = inst->audioBufSize;

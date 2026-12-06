@@ -336,6 +336,14 @@ private:
     int64_t halfWindowMs = 0, halfSinceMs = 0, fullSinceMs = 0, halfHoldMs = 10'000;
     int halfGoodWindows = 0;
     uint64_t h264SentEmu = 0;
+    // fast forward: the pictures' time stamps go by the clock instead (see pictureMs), and
+    // H.264 sends at most 60 a second
+    uint32_t pictureMs(uint64_t emuFrame);
+    bool pictureFast = false;
+    double pictureSpeed = 1.0;
+    int64_t pictureLastReal = 0, pictureRealBase = 0, h264SentRealMs = 0;
+    double pictureLastEmuMs = 0;
+    uint32_t pictureStampBase = 0, pictureLastStamp = 0;
     uint32_t h264KeySeq = 0;                  // the first packet of the last key frame
     int64_t h264BoostUntil = 0;               // more repair packets until then
     std::vector<uint8_t> yuvLutY;

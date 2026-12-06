@@ -35,6 +35,7 @@
 #include "ArchiveUtil.h"
 #endif
 #include "EmuInstance.h"
+#include <SoundTouch.h>   // (melonDS Link: the fast forward sound, see audioCallback)
 #include "Config.h"
 #include "Platform.h"
 #include "Net.h"

@@ -125,6 +125,17 @@ add_compile_definitions(ARCHIVE_SUPPORT_ENABLED)
 
 add_executable(melonDS ${SOURCES_QT_SDL})
 
+# melonDS Link: SoundTouch (LGPL-2.1, soundtouch/COPYING.TXT; Azahar's copy) - the sound while
+# fast forwarding: faster, at the same pitch and without crackling
+file(GLOB LINK_SOUNDTOUCH_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/source/SoundTouch/*.cpp)
+add_library(link_soundtouch STATIC ${LINK_SOUNDTOUCH_SOURCES})
+target_include_directories(link_soundtouch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include)
+target_compile_definitions(link_soundtouch PUBLIC SOUNDTOUCH_INTEGER_SAMPLES)
+if (NOT MSVC)
+    target_compile_options(link_soundtouch PRIVATE -O3 -w)
+endif()
+target_link_libraries(melonDS PRIVATE link_soundtouch)
+
 add_subdirectory("../../net"
     ${CMAKE_BINARY_DIR}/net)
 
