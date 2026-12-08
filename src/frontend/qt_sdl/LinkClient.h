@@ -205,6 +205,7 @@ private:
     std::atomic<State> state { State::Disconnected };
     std::atomic<uint32_t> connectCount { 0 };
     std::atomic<bool> stopRequested { false };
+    std::atomic<bool> pollWaiting { false };   // asking for events found the connection busy
     std::thread thread;
 
     std::mutex hostMutex;

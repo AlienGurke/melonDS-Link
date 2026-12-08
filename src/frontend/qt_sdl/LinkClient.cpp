@@ -556,6 +556,7 @@ int Client::pollEvents()
     uint16_t status;
     std::vector<uint8_t> out;
     int res = TryRequest(LINK_CMD_POLLEVENT, nullptr, 0, status, &out);
+    pollWaiting = res == -1;   // the play time exchange then lets it go first (a game picked)
     if (res != 1 || status != LINK_OK) return res;
     if (out.size() < sizeof(LinkEvent)) return 1;
     LinkEvent ev;
@@ -937,9 +938,16 @@ void Client::worker(std::string host)
                     cfg.send_to_3ds = info.send;
                     cfg.tag = "melonds";
                     cfg.busy = [] { return Activity::PlayingTid() != 0; };
+                    // the events go first: the exchange makes many requests in a row, and
+                    // asking for events only tries for the connection
+                    auto giveWay = [this, &inputRun]
+                    {
+                        for (int i = 0; i < 100 && inputRun && !stopRequested && pollWaiting; i++)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    };
                     for (const std::string& line : ActivitySync::Step(
-                             [this](uint16_t cmd, const std::vector<uint8_t>& in, uint16_t& st, std::vector<uint8_t>& out)
-                             { return Request(cmd, in.data(), (uint32_t)in.size(), st, &out); },
+                             [this, &giveWay](uint16_t cmd, const std::vector<uint8_t>& in, uint16_t& st, std::vector<uint8_t>& out)
+                             { giveWay(); return Request(cmd, in.data(), (uint32_t)in.size(), st, &out); },
                              cfg))
                         log(line);
                 }
