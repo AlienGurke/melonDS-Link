@@ -152,6 +152,7 @@ private:
     // preparing a launch (worker thread -> UI)
     std::thread prepThread;
     std::atomic<bool> preparing { false };
+    std::atomic<bool> restoring { false };   // a backup is being loaded: no game starts meanwhile
     std::atomic<bool> prepDone { false };
     std::atomic<bool> cancel { false };
     std::atomic<uint64_t> progressCur { 0 }, progressTotal { 0 }, progressStart { 0 };

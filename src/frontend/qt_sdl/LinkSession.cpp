@@ -336,7 +336,7 @@ std::string Session::Tick(QWidget* parent, const std::string& saveDir)
 
     // a new game picked on the 3DS?
     LaunchRequest req;
-    if (!preparing && Link::Get().TakeLaunchRequest(req))
+    if (!preparing && !restoring && Link::Get().TakeLaunchRequest(req))
     {
         preparing = true;
         prepDone = false;
@@ -604,6 +604,7 @@ void Session::SendBackupList(const std::string& romPath)
 
 void Session::RestoreFrom3ds(const std::string& romPath, int index, uint32_t token)
 {
+    restoring = true;
     std::thread([this, romPath, index, token]
     {
         Client& c = Link::Get();
@@ -626,6 +627,7 @@ void Session::RestoreFrom3ds(const std::string& romPath, int index, uint32_t tok
         if (err.empty()) c.SetStatusText(c.Tr3DS("bak.done3ds"));
         else c.SetStatusText(c.Tr3DS("bak.failed3ds") + ": " + err);
         c.PostMessage(err.empty() ? TrS("bak.done") : Tr("bak.failed").arg(q(err)).toStdString());
+        restoring = false;
     }).detach();
 }
 

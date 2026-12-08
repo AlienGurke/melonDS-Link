@@ -62,6 +62,8 @@
 #include "LinkActivity.h"
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
+#include <QRegularExpression>
 #include <QImage>
 
 using namespace melonDS;
@@ -468,8 +470,13 @@ static void linkScreenshot(melonDS::NDS* nds, int mode)
         // encoding a PNG takes a moment: not on the emulator thread
         QString dir = QString::fromStdString(Link::Session::ScreenshotDir());
         QDir().mkpath(dir);
-        QString base = QString::fromStdString(game.empty() ? "melonDS" : game) + " " +
-                       QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss");
+        const QString stem = QString::fromStdString(game.empty() ? "melonDS" : game)
+                                 .replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_") + " " +
+                             QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss");
+        // two in one second: " (2)" and so on
+        QString base = stem;
+        for (int n = 2; (QFile::exists(dir + "/" + base + ".png") || QFile::exists(dir + "/" + base + " top.png")) && n < 100; n++)
+            base = stem + QString(" (%1)").arg(n);
         // the image holds the top screen above the bottom one
         const int h = shot.height() / 2;
         bool ok = !shot.isNull();
