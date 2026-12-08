@@ -789,7 +789,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 globalCfg.SetBool("Link.NoPauseOnLid", !on);
                 Config::Save();
             });
-            actLinkBlackout = pcMenu->addAction("");
+            actLinkBlackout = connMenu->addAction("");
             actLinkBlackout->setCheckable(true);
             actLinkBlackout->setChecked(globalCfg.GetBool("Link.BlackWhenClosed"));
             linkTexts.push_back({actLinkBlackout, "menu.blackout"});

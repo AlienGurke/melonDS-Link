@@ -85,7 +85,7 @@ const Entry kTexts[] = {
     {"menu.video.quality.0", "Sharper", "Schärfer"},
     {"menu.video.quality.1", "Balanced (default)", "Ausgewogen (Standard)"},
     {"menu.video.quality.2", "Smoother (less data)", "Flüssiger (weniger Daten)"},
-    {"menu.video.prio", "WiFi priority of the picture (from the next connect)", "WLAN-Priorität des Bildes (ab der nächsten Verbindung)"},
+    {"menu.video.prio", "WiFi priority (from the next connect)", "WLAN-Priorität (ab der nächsten Verbindung)"},
     {"menu.video.prio.video", "Picture preferred (default)", "Bild bevorzugt (Standard)"},
     {"menu.video.prio.background", "Picture low", "Bild niedrig"},
     {"menu.video.prio.normal", "Picture normal", "Bild normal"},
