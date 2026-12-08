@@ -1051,6 +1051,7 @@ void Client::inputLoop(intptr_t sock, std::atomic<bool>* run)
             bottomOff = nowOff;
             topWanted = (pkt.flags & LINK_INPUT_TOP) != 0;
             ffMute = (pkt.flags & LINK_INPUT_FFMUTE) != 0;
+            menuPause = (pkt.flags & LINK_INPUT_MENU) != 0;
             topSize = (int)((pkt.flags & LINK_INPUT_TOPSIZE_MASK) >> LINK_INPUT_TOPSIZE_SHIFT);
             if (nowIdle != idle.load())
             {

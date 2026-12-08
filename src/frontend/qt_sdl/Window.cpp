@@ -2597,6 +2597,23 @@ void MainWindow::onLinkTick()
         linkPausedByLoss = true;
         if (Link::NoteShown(Link::Note::Pause)) emuInstance->osdAddMessage(0, "%s", Link::TrS("pause.paused").c_str());
     }
+    // the 3DS Link menu is open and the 3DS says: pause the game meanwhile (no message)
+    {
+        const bool want = st == Link::State::Connected && Link::Get().menuPause.load();
+        if (want && !linkPausedByMenu && !linkRunningGame().empty() && emuThread->emuIsRunning())
+        {
+            emuThread->emuPause();
+            linkPausedByMenu = true;
+        }
+        else if (!want && linkPausedByMenu)
+        {
+            linkPausedByMenu = false;
+            const bool lossPause = st == Link::State::Connecting && actLinkPauseOnLoss && actLinkPauseOnLoss->isChecked();
+            if (lossPause) linkPausedByLoss = true;   // gone while in the menu: stays paused like a loss
+            else if (!linkPausedByLid && !linkPausedByLoss && emuThread->emuIsActive() && !emuThread->emuIsRunning())
+                emuThread->emuUnpause();
+        }
+    }
     if (st == Link::State::Disconnected)
     {
         linkPausedByLoss = false;

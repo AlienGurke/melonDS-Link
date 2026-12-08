@@ -280,6 +280,7 @@ public:
     int linkStatusMode = 0;   // 0 off, 1 always, 2 always (moving), 3.. every 5/10/20/30/60 min
     QAction* actLinkStatusInfo = nullptr;
     bool linkPausedByLid = false;
+    bool linkPausedByMenu = false;   // the 3DS Link menu is open (its setting on the 3DS)
     QString linkStatusText();
     std::string linkStatusLines();   // the lines for the corner of the screen
     bool linkWindowBig();            // fullscreen or a big window (the status may show)

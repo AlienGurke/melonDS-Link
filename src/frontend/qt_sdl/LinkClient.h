@@ -236,6 +236,7 @@ private:
     std::atomic<bool> topWanted { false };    // the top screen too (LINK_INPUT_TOP)
 public:
     std::atomic<bool> ffMute { false };       // no sound while fast forwarding (LINK_INPUT_FFMUTE)
+    std::atomic<bool> menuPause { false };    // the 3DS Link menu is open: pause the game (LINK_INPUT_MENU)
 private:
     std::atomic<int> topSize { 1 };           // the top DS screen on the 3DS: 0 1:1, 1 enlarged, 2 full screen
     std::atomic<bool> lidClosed { false };    // closed (and awake): nobody sees the picture
