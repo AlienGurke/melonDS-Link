@@ -81,13 +81,18 @@ static GLuint linkCapReadFb = 0, linkCapDrawFb = 0, linkCapRb = 0;
 static GLuint linkCapPbo[2] = {0, 0};
 static GLsync linkCapFence[2] = {nullptr, nullptr};
 static uint64_t linkCapFrame[2] = {0, 0};
+static bool linkCapTop[2] = {false, false};   // the read back holds the top screen too
 static int linkCapNext = 0;   // the slot the next read back goes into
 #endif
 
 // melonDS Link: GL objects for spotting unchanged pictures (see linkFrameChanged)
 #ifdef OGLRENDERER_ENABLED
 static GLuint linkCmpProg = 0, linkCmpVao = 0, linkCmpFb = 0, linkCmpRb = 0, linkCmpPrev = 0;
-static GLuint linkCmpQuery[2] = {0, 0}, linkCmpCopyFb[2] = {0, 0};
+// two sets of queries (one per layer each): without "skip duplicates" the result is only
+// counted, so it is picked up a frame later when the GPU is done instead of waiting for it
+static GLuint linkCmpQuery[2][2] = {{0, 0}, {0, 0}}, linkCmpCopyFb[2] = {0, 0};
+static bool linkCmpPending[2] = {false, false};
+static int linkCmpSet = 0;
 static GLint linkCmpW = 0, linkCmpH = 0;
 static bool linkCmpFailed = false;
 #endif
@@ -117,10 +122,13 @@ static void linkCaptureReset(bool contextAlive)
         glDeleteFramebuffers(2, linkCmpCopyFb);
         glDeleteRenderbuffers(1, &linkCmpRb);
         glDeleteTextures(1, &linkCmpPrev);
-        glDeleteQueries(2, linkCmpQuery);
+        glDeleteQueries(4, &linkCmpQuery[0][0]);
     }
     linkCmpProg = linkCmpVao = linkCmpFb = linkCmpRb = linkCmpPrev = 0;
-    linkCmpQuery[0] = linkCmpQuery[1] = linkCmpCopyFb[0] = linkCmpCopyFb[1] = 0;
+    linkCmpQuery[0][0] = linkCmpQuery[0][1] = linkCmpQuery[1][0] = linkCmpQuery[1][1] = 0;
+    linkCmpCopyFb[0] = linkCmpCopyFb[1] = 0;
+    linkCmpPending[0] = linkCmpPending[1] = false;
+    linkCmpSet = 0;
     linkCmpW = linkCmpH = 0;
     linkCmpFailed = false;
 #endif
@@ -133,7 +141,9 @@ static void linkCaptureReset(bool contextAlive)
 // Software renderer: the two framebuffers compared in RAM. OpenGL: on the GPU at full
 // resolution - a pass that drops every pixel equal to the last frame's, an occlusion query
 // counts what is left; then the frame is kept for the next time. Unknown: "changed".
-static void linkFrameChanged(melonDS::NDS* nds, bool& top, bool& bottom)
+// needNow: the answer decides about this frame (skip duplicates) - else (only counted) the
+// OpenGL answer is the last frame's, taken once the GPU has it, never waited for
+static void linkFrameChanged(melonDS::NDS* nds, bool& top, bool& bottom, bool needNow)
 {
     top = bottom = true;
     void* fb[2] = {nullptr, nullptr};
@@ -208,7 +218,7 @@ void main()
             glGenFramebuffers(2, linkCmpCopyFb);
             glGenRenderbuffers(1, &linkCmpRb);
             glGenTextures(1, &linkCmpPrev);
-            glGenQueries(2, linkCmpQuery);
+            glGenQueries(4, &linkCmpQuery[0][0]);
         }
     }
     if (linkCmpProg && (w != linkCmpW || h != linkCmpH))
@@ -244,16 +254,40 @@ void main()
             glUniform1i(glGetUniformLocation(linkCmpProg, "Cur"), 0);
             glUniform1i(glGetUniformLocation(linkCmpProg, "Prev"), 1);
             GLint layerLoc = glGetUniformLocation(linkCmpProg, "Layer");
+            const int set = linkCmpSet;
             for (int i = 0; i < 2; i++)
             {
                 glUniform1i(layerLoc, i);
-                glBeginQuery(GL_SAMPLES_PASSED, linkCmpQuery[i]);
+                glBeginQuery(GL_SAMPLES_PASSED, linkCmpQuery[set][i]);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
                 glEndQuery(GL_SAMPLES_PASSED);
             }
             GLuint changed[2] = {1, 1};
-            glGetQueryObjectuiv(linkCmpQuery[0], GL_QUERY_RESULT, &changed[0]);
-            glGetQueryObjectuiv(linkCmpQuery[1], GL_QUERY_RESULT, &changed[1]);
+            if (needNow)
+            {
+                // waits for the GPU: only when this frame's showing depends on it
+                glGetQueryObjectuiv(linkCmpQuery[set][0], GL_QUERY_RESULT, &changed[0]);
+                glGetQueryObjectuiv(linkCmpQuery[set][1], GL_QUERY_RESULT, &changed[1]);
+                linkCmpPending[set] = false;
+            }
+            else
+            {
+                linkCmpPending[set] = true;
+                const int other = set ^ 1;
+                GLuint avail[2] = {0, 0};
+                if (linkCmpPending[other])
+                {
+                    glGetQueryObjectuiv(linkCmpQuery[other][0], GL_QUERY_RESULT_AVAILABLE, &avail[0]);
+                    glGetQueryObjectuiv(linkCmpQuery[other][1], GL_QUERY_RESULT_AVAILABLE, &avail[1]);
+                }
+                if (avail[0] && avail[1])
+                {
+                    glGetQueryObjectuiv(linkCmpQuery[other][0], GL_QUERY_RESULT, &changed[0]);
+                    glGetQueryObjectuiv(linkCmpQuery[other][1], GL_QUERY_RESULT, &changed[1]);
+                    linkCmpPending[other] = false;
+                }
+                linkCmpSet = other;
+            }
             top = changed[0] != 0;
             bottom = changed[1] != 0;
         }
@@ -304,8 +338,9 @@ static void linkCaptureCollect(bool wait)
         glBindBuffer(GL_PIXEL_PACK_BUFFER, linkCapPbo[i]);
         // the bottom screen, then the top one
         const void* px = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 256 * 384 * 4, GL_MAP_READ_BIT);
+        // the top screen only if it was read back with it (asked for meanwhile: the next one)
         if (px) Link::Get().SubmitScreens((const uint32_t*)px,
-                                          Link::Get().WantsTop() ? (const uint32_t*)px + 256 * 192 : nullptr,
+                                          linkCapTop[i] && Link::Get().WantsTop() ? (const uint32_t*)px + 256 * 192 : nullptr,
                                           false, linkCapFrame[i]);
         glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
@@ -387,7 +422,8 @@ static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
     glBlitFramebuffer(0, 0, w, h, 0, 0, 256, 192, GL_COLOR_BUFFER_BIT,
                       (w == 256 && h == 192) ? GL_NEAREST : GL_LINEAR);
     // the top screen (layer 0) above it, while the 3DS shows it
-    if (Link::Get().WantsTop())
+    const bool withTop = Link::Get().WantsTop();
+    if (withTop)
     {
         glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, 0, 0);
         glBlitFramebuffer(0, 0, w, h, 0, 192, 256, 384, GL_COLOR_BUFFER_BIT,
@@ -406,6 +442,7 @@ static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
         glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
         linkCapFence[i] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         linkCapFrame[i] = emuFrame;
+        linkCapTop[i] = withTop;
         linkCapNext = (i + 1) % 2;
         glFlush();   // so the GPU starts on it now
     }
@@ -816,7 +853,7 @@ void EmuThread::run()
             {
                 linkT = linkMs();
                 bool newTop = true, newBottom = true;
-                linkFrameChanged(emuInstance->nds, newTop, newBottom);
+                linkFrameChanged(emuInstance->nds, newTop, newBottom, Link::Pacing::SkipDuplicates());
                 linkTimes.compare = linkMs() - linkT;
                 linkPresent = !Link::Pacing::SkipDuplicates() || newTop || newBottom ||
                               linkT - linkLastPresent >= 500;
