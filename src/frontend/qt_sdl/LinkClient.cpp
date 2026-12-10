@@ -1287,7 +1287,16 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
                 intptr_t es = echoSock != -1 ? echoSock : udpSock;
                 if (es != -1) sendto((sock_t)es, (const char*)echo, sizeof(echo), 0, (sockaddr*)&to, sizeof(to));
             }
-            if ((pkt.flags & LINK_INPUT_NEEDKEY) && !nowIdle) h264KeyWanted = true;
+            // (the video thread reacts at once - else only with the next picture of melonDS, or
+            // after up to 30 ms while nothing comes)
+            if ((pkt.flags & LINK_INPUT_NEEDKEY) && !nowIdle && !h264KeyWanted.exchange(true))
+            {
+                {
+                    std::lock_guard<std::mutex> flock(frameMutex);
+                    videoWake = true;
+                }
+                videoCv.notify_all();
+            }
             if (pkt.flags & LINK_INPUT_VIDEOACK)
             {
                 std::lock_guard<std::mutex> vlock(videoMutex);
@@ -1431,7 +1440,8 @@ void Client::videoWorker()
         {
             std::unique_lock<std::mutex> lock(frameMutex);
             videoCv.wait_for(lock, std::chrono::milliseconds(30),
-                             [this] { return framePending || stopRequested; });
+                             [this] { return framePending || videoWake || stopRequested; });
+            videoWake = false;
             if (stopRequested) break;
             if (framePending)
             {
@@ -1500,15 +1510,24 @@ void Client::videoWorker()
             if (h264KeyWanted.exchange(false) && nowMs() - h264KeyMs >= 70 && !h264ForceKey)
             {
                 h264ForceKey = true;
+                h264KeyWhy |= kKeyAsked;
                 statsKeyAsks++;
                 halfKeyAsks++;
+            }
+            // the receipts showed a data packet the 3DS could not rebuild, but it did not ask
+            // (its request got lost, or an older 3DS app): a key frame after all
+            if (h264UnrepairedMs != 0 && nowMs() - h264UnrepairedMs >= 150 && !h264ForceKey)
+            {
+                h264ForceKey = true;
+                h264KeyWhy |= kKeyReceipts;
             }
             if (gotFrame)
             {
                 lastFrame = frame;
                 lastTop = topFrame;
             }
-            if (gotFrame || (!lastFrame.empty() && h264ForceKey))   // (a packet got lost while nothing moves: repair it)
+            // (a key frame is due while nothing moves: asked for, or a packet got lost)
+            if (gotFrame || (!lastFrame.empty() && h264ForceKey))
             {
                 if (!top) sendH264(lastFrame, 0);
                 else if (lastTop.size() == (size_t)(kWidth * kHeight))
@@ -1772,21 +1791,26 @@ void Client::processAcks()
         if (lost)
         {
             for (uint16_t t : p.tiles) tileLevel[t] = 255;
-            // the 3DS could not repair it: it waits for a key frame
-            // the 3DS could not repair it: it waits for a key frame - unless one went out after
-            // it already (as in Azahar-Link: switching the top screen on, the 3DS misses
-            // packets while its decoder starts anew, and each would ask for a key frame again).
-            // And for a while more repair packets go with every frame.
-            if (p.h264 && !p.parity && (int32_t)(p.seq - h264KeySeq) >= 0)
+            // a data packet not confirmed: the 3DS could not rebuild it from the parity (it
+            // confirms a rebuilt one as if it had arrived) and waits for a key frame - unless
+            // one went out after it already (as in Azahar-Link: switching the top screen on,
+            // the 3DS misses packets while its decoder starts anew, and each would ask for a
+            // key frame again). The 3DS asks for the key frame itself; the receipts only stand
+            // in if it does not (see videoWorker). And for a while more repair packets go with
+            // every frame. A lost parity packet breaks nothing.
+            if (p.h264 && !p.parity)
             {
-                h264ForceKey = true;
-                h264BoostUntil = nowMs() + 20'000;
+                statsLostData++;
+                if (p.parts != 0) statsLostPos[std::min(2, p.index * 3 / p.parts)]++;
+                if ((int32_t)(p.seq - h264KeySeq) >= 0)
+                {
+                    if (h264UnrepairedMs == 0) h264UnrepairedMs = nowMs();
+                    h264BoostUntil = nowMs() + 20'000;
+                    h264LossSinceKey = true;
+                }
             }
-            if (p.h264)
-            {
-                h264LossSinceKey = true;
-                halfLost++;
-            }
+            else if (p.h264) statsLostParity++;
+            if (p.h264) halfLost++;
             statLost++;
             statsLost++;
             watchLost++;
@@ -2750,6 +2774,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
             return;
         }
         inFlight.clear();
+        h264UnrepairedMs = 0;   // (the new encoder starts with a key frame anyway)
         {
             std::lock_guard<std::mutex> lock(videoMutex);
             ackValid = ackNew = false;
@@ -2757,6 +2782,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         if (videoSeq == 0) videoSeq = (uint32_t)(nowMs() * 4);
         h264Last.clear();
         h264ForceKey = true;
+        h264KeyWhy |= kKeyEncoder;
         h264SecondKey = true;   // the 3DS decoder needs two (see below)
         statReceived = statLost = 0;
     }
@@ -2844,6 +2870,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         // got lost since the last one: the 3DS then shows exactly this picture
         if (h264Settled || !h264LossSinceKey || now - h264ChangedMs < 250) return;
         force = true;
+        h264KeyWhy |= kKeyStill;
     }
     // 30 a second: a new picture only every second DS frame (the one in between is
     // skipped; if nothing follows it, it goes out with the next frame)
@@ -2954,6 +2981,11 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
             sp.h264 = true;
             sp.parity = i >= parts;
             sp.frameEnd = videoSeq - 1;
+            if (!sp.parity)
+            {
+                sp.index = (uint16_t)i;
+                sp.parts = (uint16_t)parts;
+            }
             inFlight.push_back(std::move(sp));
         }
         if (key) h264KeySeq = videoSeq - (uint32_t)job.size();   // its first packet
@@ -2969,14 +3001,21 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     if (key)
     {
         statsKeys++;
+        const uint32_t why = h264KeyWhy.exchange(0);
+        statsKeysBy[(why & kKeyAsked) ? 0 : (why & kKeyReceipts) ? 1 : (why & kKeyStill) ? 2
+                    : (why & kKeyEncoder) ? 3 : 4]++;
         h264KeyMs = nowMs();
         h264LossSinceKey = false;
+        h264UnrepairedMs = 0;   // (losses before this key frame no longer count)
         // the 3DS hardware decoder shows everything grey (and later frames broken) if its
-        // first key frame is all it got: right after the first one, a second
+        // first key frame is all it got: right after the first one, a second. After a change
+        // of the picture's size the 3DS starts its decoder anew and does not show the first
+        // picture (main.c, mvdResize)
         if (h264SecondKey)
         {
             h264SecondKey = false;
             h264ForceKey = true;
+            h264KeyWhy |= kKeyEncoder;
         }
     }
 }
@@ -3025,10 +3064,18 @@ void Client::videoStats(int64_t now)
                      (long long)std::min(ackMinPrev, ackMinCur), (long long)statsQueueCuts));
         if (h264Capable)
             log(strf("video: H.264 %.1f frames/s, %.1f KB per frame, %.0f KB/s, %.1f %% lost, %llu key frames "
-                     "(%llu asked for by the 3DS), target %d kbit/s, sent at %.2f MB/s, sending took %.1f ms on average (%.1f at "
+                     "(asked for by the 3DS %llu, after receipts %llu, still picture %llu, new encoder %llu, other %llu), "
+                     "lost data packets %llu (in the first/middle/last third of their frame %llu/%llu/%llu), "
+                     "lost parity packets %llu, "
+                     "target %d kbit/s, sent at %.2f MB/s, sending took %.1f ms on average (%.1f at "
                      "most, of it %.1f encoding)",
                      statsFrames / secs, statsBytes / 1024.0 / statsFrames, statsBytes / 1024.0 / secs, loss,
-                     (unsigned long long)statsKeys, (unsigned long long)statsKeyAsks, h264Bitrate / 1000, h264Pace / 1e6,
+                     (unsigned long long)statsKeys, (unsigned long long)statsKeysBy[0],
+                     (unsigned long long)statsKeysBy[1], (unsigned long long)statsKeysBy[2],
+                     (unsigned long long)statsKeysBy[3], (unsigned long long)statsKeysBy[4],
+                     (unsigned long long)statsLostData, (unsigned long long)statsLostPos[0],
+                     (unsigned long long)statsLostPos[1], (unsigned long long)statsLostPos[2],
+                     (unsigned long long)statsLostParity, h264Bitrate / 1000, h264Pace / 1e6,
                      statsSendMs / statsFrames, statsSendMaxMs, statsEncodeMs / statsFrames));
         else
         log(strf("video: tiles %.1f frames/s, %.1f KB per frame, %.0f KB/s, %.1f %% lost, rate %.0f KB/s",
@@ -3120,6 +3167,9 @@ void Client::videoStats(int64_t now)
     statsCmpRaw = statsCmpLz4 = 0;
     statsFrames = statsBytes = statsReceived = statsLost = 0;
     statsKeys = statsKeyAsks = 0;
+    std::fill(std::begin(statsKeysBy), std::end(statsKeysBy), 0);
+    std::fill(std::begin(statsLostPos), std::end(statsLostPos), 0);
+    statsLostData = statsLostParity = 0;
 }
 
 Client& Get()

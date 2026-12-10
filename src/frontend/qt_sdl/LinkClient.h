@@ -269,6 +269,7 @@ private:
     std::vector<uint16_t> pendingTop;       // the top screen (empty: not captured)
     uint64_t pendingEmuFrame = 0;
     bool framePending = false;
+    bool videoWake = false;                 // (frameMutex) the video thread goes on at once
     std::atomic<uint32_t> framesOverwritten { 0 };  // came while the last one still waited
     std::atomic<bool> videoResync { true };  // resend everything (new connection)
     std::thread videoThread;
@@ -286,6 +287,7 @@ private:
         bool h264 = false;      // an H.264 packet (a loss costs a key frame)
         bool parity = false;    // an H.264 parity packet
         uint32_t frameEnd = 0;  // seq of the frame's last packet
+        uint16_t index = 0, parts = 0;   // H.264 data packet: its place in the frame, of how many
     };
     std::deque<SentPacket> inFlight;        // sent, not yet confirmed by the 3DS
     uint32_t videoFrameId = 0;
@@ -330,7 +332,7 @@ private:
     int64_t h264KeyMs = 0;                    // when the last key frame went out
     int64_t h264ChangedMs = 0;                // when the picture last changed
     bool h264Settled = true;                  // a key frame went out since it stands still
-    bool h264LossSinceKey = true;             // a packet got lost since the last key frame
+    bool h264LossSinceKey = true;             // a data packet the 3DS could not rebuild since the last key frame
     bool h264SecondKey = false;               // one more key frame right after the first
     int h264Bitrate = 8'000'000;
     double h264Pace = 3.0e6;                  // bytes a second a frame goes out at
@@ -338,6 +340,19 @@ private:
     std::vector<uint16_t> h264Last;
     std::vector<uint8_t> h264Yuv, h264Out;
     uint64_t statsKeys = 0, statsKeyAsks = 0;
+    // why key frames went (for the log): the 3DS asked; the receipts showed a data packet it
+    // could not rebuild and it did not ask; the picture stood still after a loss; a new
+    // encoder (and the second key frame after it); anything else
+    static constexpr uint32_t kKeyAsked = 1, kKeyReceipts = 2, kKeyStill = 4, kKeyEncoder = 8;
+    std::atomic<uint32_t> h264KeyWhy { 0 };
+    uint64_t statsKeysBy[5] = {};             // asked, receipts, still picture, new encoder, other
+    // when the receipts first showed a data packet the 3DS could not rebuild since the last
+    // key frame (0: none). The 3DS asks for a key frame itself (LINK_INPUT_NEEDKEY in every
+    // input packet until one came): the receipts only stand in if no request came in 150 ms
+    int64_t h264UnrepairedMs = 0;
+    // H.264 packets lost (10 s): data (by where in its frame: first, middle, last third) and
+    // parity (losing parity breaks nothing)
+    uint64_t statsLostData = 0, statsLostParity = 0, statsLostPos[3] = {};
     // with the top screen (as in Azahar-Link): the picture as the 3DS's screens (see sendH264)
     std::vector<uint16_t> topFrame, lastTop, tallFrame;
     uint32_t lastMode = 0;                    // what the last picture held (kMode*)
