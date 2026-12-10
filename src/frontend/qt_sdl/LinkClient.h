@@ -16,6 +16,7 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -67,6 +68,8 @@ struct InputSnapshot
     uint16_t dsTouchX = 0, dsTouchY = 0;
     uint32_t flags = 0;        // LINK_INPUT_*
 };
+
+class TilePool;   // helper threads for the BC1 tiles (LinkClient.cpp)
 
 class Client
 {
@@ -353,6 +356,8 @@ private:
     // the packets of a frame go out in their own thread (meanwhile the next one is made)
     void h264SendLoop();
     void stopH264Sender();
+    std::unique_ptr<TilePool> tilePool;      // made by the video thread, ends with it
+    bool timerPeriodSet = false;             // Windows: 1 ms timer while connected (pacing)
     std::thread h264SendThread;
     std::mutex h264SendMutex;
     std::condition_variable h264SendCv;

@@ -24,6 +24,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <qos2.h>
+#include <mmsystem.h>
 typedef SOCKET sock_t;
 #define LINK_INVALID_SOCK INVALID_SOCKET
 #define closesock closesocket
@@ -160,6 +161,23 @@ void log(const std::string& line)
     Session::Log(line);
 }
 
+// Waits until `due` without spinning a core all the time: sleeps until shortly before it
+// (the OS wakes a bit late: on Windows ~1 ms even with the 1 ms timer), the rest by yielding
+template <class Abort>
+void paceUntil(std::chrono::steady_clock::time_point due, Abort abort)
+{
+    using namespace std::chrono;
+#ifdef _WIN32
+    constexpr auto margin = microseconds(1200);
+#else
+    constexpr auto margin = microseconds(300);
+#endif
+    auto now = steady_clock::now();
+    if (due - now > margin + microseconds(200) && !abort()) std::this_thread::sleep_until(due - margin);
+    while (steady_clock::now() < due && !abort())
+        std::this_thread::yield();
+}
+
 bool recvAll(sock_t s, void* buf, size_t len, int timeoutMs = 10000, const std::atomic<bool>* abort = nullptr)
 {
     char* p = static_cast<char*>(buf);
@@ -175,6 +193,72 @@ bool recvAll(sock_t s, void* buf, size_t len, int timeoutMs = 10000, const std::
 }
 
 }
+
+// Helper threads that stay (a frame's BC1 tiles were spread over threads made for each
+// frame). Run(fn) calls fn(w) for w = 0 .. Workers()-1 - 0 in the caller's thread - and
+// returns when all are done. One caller at a time (the video thread).
+class TilePool
+{
+public:
+    explicit TilePool(unsigned helpers) : helpers(helpers)
+    {
+        for (unsigned i = 0; i < helpers; i++) threads.emplace_back([this, i] { loop(i + 1); });
+    }
+    ~TilePool()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m);
+            quit = true;
+        }
+        cv.notify_all();
+        for (auto& t : threads) t.join();
+    }
+    unsigned Workers() const { return helpers + 1; }
+    void Run(const std::function<void(unsigned)>& fn)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m);
+            job = &fn;
+            remaining = helpers;
+            gen++;
+        }
+        cv.notify_all();
+        fn(0);
+        std::unique_lock<std::mutex> lock(m);
+        doneCv.wait(lock, [this] { return remaining == 0; });
+        job = nullptr;
+    }
+
+private:
+    void loop(unsigned w)
+    {
+        uint64_t seen = 0;
+        for (;;)
+        {
+            const std::function<void(unsigned)>* fn;
+            {
+                std::unique_lock<std::mutex> lock(m);
+                cv.wait(lock, [&] { return quit || gen != seen; });
+                if (quit) return;
+                seen = gen;   // (Run waits for everyone: no round can be missed)
+                fn = job;
+            }
+            (*fn)(w);
+            {
+                std::lock_guard<std::mutex> lock(m);
+                if (--remaining == 0) doneCv.notify_one();
+            }
+        }
+    }
+    const unsigned helpers;
+    std::vector<std::thread> threads;
+    std::mutex m;
+    std::condition_variable cv, doneCv;
+    const std::function<void(unsigned)>* job = nullptr;
+    unsigned remaining = 0;
+    uint64_t gen = 0;
+    bool quit = false;
+};
 
 Client::Client()
 {
@@ -201,6 +285,10 @@ void Client::Connect(const std::string& host)
     }
     stopRequested = false;
     state = State::Connecting;
+#ifdef _WIN32
+    // the picture's packets are spread out by short sleeps (see paceUntil)
+    if (!timerPeriodSet) timerPeriodSet = timeBeginPeriod(1) == TIMERR_NOERROR;
+#endif
     thread = std::thread(&Client::worker, this, host);
     videoThread = std::thread(&Client::videoWorker, this);
 }
@@ -224,6 +312,10 @@ void Client::Disconnect()
     if (thread.joinable()) thread.join();
     if (videoThread.joinable()) videoThread.join();
     if (statsFuture.valid()) statsFuture.wait();   // (its request fails at once now)
+#ifdef _WIN32
+    if (timerPeriodSet) timeEndPeriod(1);
+#endif
+    timerPeriodSet = false;
     haveVideoAddr = false;
     closeSockets();
     state = State::Disconnected;
@@ -1495,6 +1587,7 @@ void Client::videoWorker()
         }
     }
     stopH264Sender();
+    tilePool.reset();
 }
 
 // How long the 3DS takes to confirm a packet. The shortest of the last seconds is the
@@ -1547,8 +1640,7 @@ void Client::h264SendLoop()
             }
             sentBytes += pk.size();
             const auto due = t0 + std::chrono::microseconds((long long)(sentBytes * 1e6 / pace));
-            while (std::chrono::steady_clock::now() < due && !h264SendAbort)
-                std::this_thread::yield();
+            paceUntil(due, [this] { return h264SendAbort.load(); });
         }
     }
 }
@@ -2249,8 +2341,14 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
                 pick.push_back(i);
             }
             const size_t n = pick.size();
-            const unsigned workers = n < 64 ? 1u : std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
-            auto work = [&](unsigned w)
+            // (each worker its own tiles: k = w, w + workers, ...)
+            if (n >= 64 && !tilePool)
+            {
+                const unsigned cores = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
+                if (cores > 1) tilePool = std::make_unique<TilePool>(cores - 1);
+            }
+            const unsigned workers = n >= 64 && tilePool ? tilePool->Workers() : 1u;
+            const std::function<void(unsigned)> work = [&](unsigned w)
             {
                 for (size_t k = w; k < n; k += workers)
                 {
@@ -2258,10 +2356,8 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
                     makeLevel(e, &frame[tileBase(e.t)], 1, tileStride(e.t), true);
                 }
             };
-            std::vector<std::thread> pool;
-            for (unsigned w = 1; w < workers; w++) pool.emplace_back(work, w);
-            work(0);
-            for (auto& th : pool) th.join();
+            if (workers > 1) tilePool->Run(work);
+            else work(0);
             continue;
         }
         for (size_t i : idx)
@@ -2461,8 +2557,7 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
 
         // pacing at the data rate, so the 3DS WiFi does not get the whole frame as one burst
         auto due = t0 + std::chrono::microseconds((long long)(sentBytes * 1e6 / bytesPerSec));
-        while (std::chrono::steady_clock::now() < due && !stopRequested)
-            std::this_thread::yield();
+        paceUntil(due, [this] { return stopRequested.load(); });
     }
     double tookMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sendT0).count();
     statsSendMs += tookMs;
