@@ -717,6 +717,7 @@ void Client::worker(std::string host)
     }
 
     bool everConnected = false;
+    int portIndex = 0;     // which of the LINK_TCP_PORTS
     int failedTries = 0;   // no answer in a row (after ~10 s: say why that may be, once)
 
     // keep trying until the user disconnects
@@ -725,6 +726,9 @@ void Client::worker(std::string host)
         state = State::Connecting;
 
         // --- TCP connect (non-blocking with timeout) ---
+        // the 3DS takes the first free of LINK_TCP_PORTS (one can stay taken ~60 s after the
+        // app ended): the last one that worked first, then the others in turn
+        tcpAddr.sin_port = htons((uint16_t)(LINK_TCP_PORT + portIndex));
         sock_t ts = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         setNonBlocking(ts, true);
         connect(ts, (sockaddr*)&tcpAddr, sizeof(tcpAddr));
@@ -739,6 +743,7 @@ void Client::worker(std::string host)
         if (!ok)
         {
             closesock(ts);
+            portIndex = (portIndex + 1) % LINK_TCP_PORTS;
             if (++failedTries == 6 && !everConnected)
             {
                 // no answer: a VPN on the PC or the 3DS in another WiFi - then this PC would
@@ -799,7 +804,14 @@ void Client::worker(std::string host)
         timeJumpTold = false;
         if (!helloOk || resp.size() < sizeof(LinkHelloResp))
         {
+            // the 3DS took the connection but gave no greeting: noted, and a short pause
+            static int helloFails = 0;
+            if (++helloFails % 20 == 1)
+                log(std::string("3DS answered but no greeting (") + (helloOk ? "too short" : "no reply") + ", " +
+                    std::to_string(helloFails) + " times so far)");
             closeSockets();
+            for (int i = 0; i < 5 && !stopRequested; i++)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             continue;
         }
         LinkHelloResp hello;
