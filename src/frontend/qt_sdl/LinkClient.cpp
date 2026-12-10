@@ -119,12 +119,24 @@ bool resolve(const std::string& host, uint16_t port, sockaddr_in& out)
     return true;
 }
 
-bool sendAll(sock_t s, const void* buf, size_t len, int timeoutMs = 5000)
+// waitSock in short slices, so a disconnect (`abort`) does not wait for the whole timeout
+bool waitSockAbort(sock_t s, int dir, int timeoutMs, const std::atomic<bool>* abort)
+{
+    if (!abort) return waitSock(s, dir, timeoutMs);
+    for (int left = timeoutMs; left > 0; left -= 100)
+    {
+        if (abort->load()) return false;
+        if (waitSock(s, dir, std::min(left, 100))) return true;
+    }
+    return false;
+}
+
+bool sendAll(sock_t s, const void* buf, size_t len, int timeoutMs = 5000, const std::atomic<bool>* abort = nullptr)
 {
     const char* p = static_cast<const char*>(buf);
     while (len > 0)
     {
-        if (!waitSock(s, 1, timeoutMs)) return false;
+        if (!waitSockAbort(s, 1, timeoutMs, abort)) return false;
         int n = send(s, p, (int)len, 0);
         if (n <= 0) return false;
         p += n;
@@ -148,12 +160,12 @@ void log(const std::string& line)
     Session::Log(line);
 }
 
-bool recvAll(sock_t s, void* buf, size_t len, int timeoutMs = 10000)
+bool recvAll(sock_t s, void* buf, size_t len, int timeoutMs = 10000, const std::atomic<bool>* abort = nullptr)
 {
     char* p = static_cast<char*>(buf);
     while (len > 0)
     {
-        if (!waitSock(s, 0, timeoutMs)) return false;
+        if (!waitSockAbort(s, 0, timeoutMs, abort)) return false;
         int n = recv(s, p, (int)len, 0);
         if (n <= 0) return false;
         p += n;
@@ -197,8 +209,21 @@ void Client::Disconnect()
 {
     stopRequested = true;
     videoCv.notify_all();
+    h264SendCv.notify_all();
+    // wake whatever waits for the 3DS right now (without the request lock, which it holds):
+    // the joins below then do not wait for a timeout
+    {
+        std::lock_guard<std::mutex> lock(sockMutex);
+        intptr_t s = tcpSock.load();
+#ifdef _WIN32
+        if (s != -1) shutdown((sock_t)s, SD_BOTH);
+#else
+        if (s != -1) shutdown((sock_t)s, SHUT_RDWR);
+#endif
+    }
     if (thread.joinable()) thread.join();
     if (videoThread.joinable()) videoThread.join();
+    if (statsFuture.valid()) statsFuture.wait();   // (its request fails at once now)
     haveVideoAddr = false;
     closeSockets();
     state = State::Disconnected;
@@ -206,11 +231,18 @@ void Client::Disconnect()
     lastInput = InputSnapshot();
 }
 
+void Client::closeTcp()
+{
+    std::lock_guard<std::mutex> lock(sockMutex);
+    intptr_t s = tcpSock.exchange(-1);
+    if (s != -1) closesock((sock_t)s);
+}
+
 void Client::closeSockets()
 {
     std::lock_guard<std::mutex> lock(reqMutex);
+    closeTcp();
     std::lock_guard<std::mutex> ulock(udpMutex);
-    if (tcpSock != -1) { closesock((sock_t)tcpSock); tcpSock = -1; }
     if (udpSock != -1) { closesock((sock_t)udpSock); udpSock = -1; }
     if (echoSock != -1) { closesock((sock_t)echoSock); echoSock = -1; }
 }
@@ -292,29 +324,31 @@ bool Client::requestLocked(uint16_t cmd, const void* payload, uint32_t len,
                            uint16_t& status, std::vector<uint8_t>* out)
 {
     if (tcpSock == -1) return false;
-    sock_t s = (sock_t)tcpSock;
+    sock_t s = (sock_t)tcpSock.load();
 
     LinkHeader h = {};
     h.magic = LINK_MAGIC;
     h.cmd = cmd;
     h.seq = seq++;
     h.len = len;
-    if (!sendAll(s, &h, sizeof(h))) goto fail;
-    if (len && !sendAll(s, payload, len)) goto fail;
+    if (!sendAll(s, &h, sizeof(h), 5000, &stopRequested)) goto fail;
+    if (len && !sendAll(s, payload, len, 5000, &stopRequested)) goto fail;
 
     {
         LinkHeader r = {};
-        // the 3DS may need a while for SD card work: wait up to 30 s. Asking for
-        // events is answered at once: there a silent 3DS (closed, asleep, out of
-        // reach) is noticed after 4 s, so reconnecting can start right away
-        int wait = (cmd == LINK_CMD_POLLEVENT || cmd == LINK_CMD_PING) ? 4000 : 30000;
-        if (!recvAll(s, &r, sizeof(r), wait)) goto fail;
+        // the 3DS may need a while for SD card work: wait up to 30 s. What it answers at
+        // once gets 4 s: a silent 3DS (closed, asleep, out of reach) is noticed quickly,
+        // so reconnecting can start right away
+        const bool quick = cmd == LINK_CMD_POLLEVENT || cmd == LINK_CMD_PING || cmd == LINK_CMD_HELLO ||
+                           cmd == LINK_CMD_STATUSTEXT || cmd == LINK_CMD_OPTIONS || cmd == LINK_CMD_SESSION ||
+                           cmd == LINK_CMD_PLAYING || cmd == LINK_CMD_VIDEOCAPS;
+        if (!recvAll(s, &r, sizeof(r), quick ? 4000 : 30000, &stopRequested)) goto fail;
         if (r.magic != LINK_MAGIC || r.seq != h.seq || r.cmd != (cmd | LINK_RESP) ||
             r.len > LINK_MAX_PAYLOAD)
             goto fail;
 
         std::vector<uint8_t> tmp(r.len);
-        if (r.len && !recvAll(s, tmp.data(), r.len)) goto fail;
+        if (r.len && !recvAll(s, tmp.data(), r.len, 10000, &stopRequested)) goto fail;
         status = r.status;
         if (out) out->swap(tmp);
         return true;
@@ -322,8 +356,7 @@ bool Client::requestLocked(uint16_t cmd, const void* payload, uint32_t len,
 
 fail:
     // transport is broken; the worker notices and reports the disconnect
-    closesock(s);
-    tcpSock = -1;
+    closeTcp();
     return false;
 }
 
@@ -394,7 +427,7 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
     lastWireBytes = 0;
     std::lock_guard<std::mutex> lock(reqMutex);   // the connection is ours until the end
     if (tcpSock == -1) return 0;
-    sock_t s = (sock_t)tcpSock;
+    sock_t s = (sock_t)tcpSock.load();
 
     std::vector<uint8_t> req(sizeof(LinkStreamReq) + path.size());
     LinkStreamReq r = {};
@@ -415,8 +448,8 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
     LinkHeader resp = {};
     uint64_t total = 0;
     std::vector<uint8_t> buf(1024 * 1024), raw;
-    if (!sendAll(s, &h, sizeof(h)) || !sendAll(s, req.data(), req.size())) goto broken;
-    if (!recvAll(s, &resp, sizeof(resp)) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
+    if (!sendAll(s, &h, sizeof(h), 5000, &stopRequested) || !sendAll(s, req.data(), req.size(), 5000, &stopRequested)) goto broken;
+    if (!recvAll(s, &resp, sizeof(resp), 10000, &stopRequested) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
         resp.cmd != (cmd | LINK_RESP))
         goto broken;
     if (resp.status != LINK_OK)
@@ -424,13 +457,13 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
         if (resp.len) { std::vector<uint8_t> junk(resp.len); recvAll(s, junk.data(), resp.len); }
         return 0;
     }
-    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total))) goto broken;
+    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &stopRequested)) goto broken;
 
     if (!compressed)
     {
         while (got < total)
         {
-            if (!waitSock(s, 0, 10000)) goto broken;
+            if (!waitSockAbort(s, 0, 10000, &stopRequested)) goto broken;
             size_t want = (size_t)std::min<uint64_t>(buf.size(), total - got);
             int n = recv(s, (char*)buf.data(), (int)want, 0);
             if (n <= 0) goto broken;
@@ -446,7 +479,7 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
         while (got < total)
         {
             LinkStreamBlock b;
-            if (!recvAll(s, &b, sizeof(b))) goto broken;
+            if (!recvAll(s, &b, sizeof(b), 10000, &stopRequested)) goto broken;
             if (b.rawLen == 0 || b.rawLen > LINK_STREAM_BLOCK_SIZE || b.rawLen > total - got) goto broken;
             wire += sizeof(b);
             if (b.mode == LINK_BLOCK_FILL)
@@ -455,11 +488,11 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
             }
             else if (b.mode == LINK_BLOCK_RAW)
             {
-                if (b.encLen != b.rawLen || !recvAll(s, raw.data(), b.rawLen)) goto broken;
+                if (b.encLen != b.rawLen || !recvAll(s, raw.data(), b.rawLen, 10000, &stopRequested)) goto broken;
             }
             else if (b.mode == LINK_BLOCK_LZ4)
             {
-                if (b.encLen == 0 || b.encLen > buf.size() || !recvAll(s, buf.data(), b.encLen)) goto broken;
+                if (b.encLen == 0 || b.encLen > buf.size() || !recvAll(s, buf.data(), b.encLen, 10000, &stopRequested)) goto broken;
                 int n = LZ4_decompress_safe((const char*)buf.data(), (char*)raw.data(), (int)b.encLen, (int)b.rawLen);
                 if (n != (int)b.rawLen) goto broken;
             }
@@ -475,8 +508,7 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
 
 broken:
     // the stream can't be resumed on this connection; the worker reconnects
-    closesock(s);
-    tcpSock = -1;
+    closeTcp();
     return got;
 }
 
@@ -507,7 +539,7 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
     bytesPerSec = 0;
     std::lock_guard<std::mutex> lock(reqMutex);
     if (tcpSock == -1) return false;
-    sock_t s = (sock_t)tcpSock;
+    sock_t s = (sock_t)tcpSock.load();
 
     LinkHeader h = {};
     h.magic = LINK_MAGIC;
@@ -519,8 +551,8 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
     std::vector<uint8_t> buf(1024 * 1024);
     auto t0 = std::chrono::steady_clock::now();
     (void)megabytes;
-    if (!sendAll(s, &h, sizeof(h)) || !sendAll(s, &settings, sizeof(settings))) goto broken;
-    if (!recvAll(s, &resp, sizeof(resp)) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
+    if (!sendAll(s, &h, sizeof(h), 5000, &stopRequested) || !sendAll(s, &settings, sizeof(settings), 5000, &stopRequested)) goto broken;
+    if (!recvAll(s, &resp, sizeof(resp), 10000, &stopRequested) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
         resp.cmd != (LINK_CMD_SPEEDTEST | LINK_RESP))
         goto broken;
     if (resp.status != LINK_OK)
@@ -528,11 +560,11 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
         if (resp.len) { std::vector<uint8_t> junk(resp.len); recvAll(s, junk.data(), resp.len); }
         return false;   // e.g. an older 3DS app that does not know the test
     }
-    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total))) goto broken;
+    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &stopRequested)) goto broken;
     t0 = std::chrono::steady_clock::now();
     while (got < total)
     {
-        if (!waitSock(s, 0, 10000)) goto broken;
+        if (!waitSockAbort(s, 0, 10000, &stopRequested)) goto broken;
         int n = recv(s, (char*)buf.data(), (int)std::min<uint64_t>(buf.size(), total - got), 0);
         if (n <= 0) goto broken;
         got += (uint64_t)n;
@@ -544,8 +576,7 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
     return true;
 
 broken:
-    closesock(s);
-    tcpSock = -1;
+    closeTcp();
     return false;
 }
 
@@ -790,6 +821,7 @@ void Client::worker(std::string host)
 
         {
             std::lock_guard<std::mutex> lock(reqMutex);
+            std::lock_guard<std::mutex> slock(sockMutex);
             tcpSock = (intptr_t)ts;
         }
 
@@ -829,6 +861,8 @@ void Client::worker(std::string host)
                 log(std::string("3DS answered but no greeting (") + (helloOk ? "too short" : "no reply") + ", " +
                     std::to_string(helloFails) + " times so far)");
             closeSockets();
+            // (a port that takes the connection but does not answer: the next one, too)
+            portIndex = (portIndex + 1) % LINK_TCP_PORTS;
             for (int i = 0; i < 5 && !stopRequested; i++)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             continue;
@@ -943,7 +977,7 @@ void Client::worker(std::string host)
             if (t.sndbuf || t.piece || t.sleepUs || t.flags) SetTuning(t);
         }
 
-        int64_t lastHello = 0, lastPing = nowMs();
+        int64_t lastPing = nowMs();
         // the game running here, told to the 3DS: it notes it itself (then this PC does not)
         uint64_t playingSent = ~0ull;
         int64_t playingMs = 0;
@@ -952,7 +986,9 @@ void Client::worker(std::string host)
         // The buttons get their own thread at a high priority: nothing else (requests to the
         // 3DS that wait for its answer) may hold them up even a moment
         std::atomic<bool> inputRun { true };
-        std::thread inputThread(&Client::inputLoop, this, (intptr_t)us, &inputRun);
+        // (it also says hello to the 3DS every second: nothing else may hold that up -
+        // the 3DS forgets a PC that was quiet for 5 s, and the buttons stop)
+        std::thread inputThread(&Client::inputLoop, this, (intptr_t)us, (const void*)&udpAddr, &inputRun);
         // the play time exchange: its own thread, so a transfer never holds up the events
         // (a game picked on the 3DS) - and nothing goes while a game runs here
         std::thread activityThread([this, &inputRun]
@@ -988,13 +1024,6 @@ void Client::worker(std::string host)
         while (!stopRequested)
         {
             int64_t t = nowMs();
-            if (t - lastHello >= 1000)
-            {
-                // + who we are: with Azahar connected too, the 3DS tells the two apart
-                uint32_t helo[2] = {LINK_UDP_HELLO, LINK_CLIENT_MELONDS};
-                sendto(us, (const char*)helo, sizeof(helo), 0, (sockaddr*)&udpAddr, sizeof(udpAddr));
-                lastHello = t;
-            }
             // asking for events is the keep-alive at the same time (no extra ping); never
             // waits for a busy connection (e.g. a save going to the 3DS)
             if (t - lastPing >= 250)
@@ -1009,7 +1038,9 @@ void Client::worker(std::string host)
                     {
                         uint16_t st = 0;
                         std::vector<uint8_t> ans;
-                        if (Request(LINK_CMD_PLAYING, &tid, 8, st, &ans))
+                        // never waits for a busy connection (this loop keeps the events
+                        // going); busy: again in 250 ms (playingSent stays as it was)
+                        if (TryRequest(LINK_CMD_PLAYING, &tid, 8, st, &ans) == 1)
                         {
                             const bool known = st == LINK_OK && ans.size() >= 4;
                             if (known) { if (tid) Activity::Set3dsLogs(tid, ans[0] ? 1 : 0); }
@@ -1035,8 +1066,7 @@ void Client::worker(std::string host)
                 break;
             }
             {
-                std::unique_lock<std::mutex> lock(reqMutex, std::try_to_lock);
-                if (lock.owns_lock() && tcpSock == -1) break;
+                if (tcpSock.load() == -1) break;   // (closed by a request that failed)
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -1065,14 +1095,25 @@ void Client::worker(std::string host)
     state = State::Disconnected;
 }
 
-void Client::inputLoop(intptr_t sock, std::atomic<bool>* run)
+void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* run)
 {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 #endif
     sock_t us = (sock_t)sock;
+    sockaddr_in helloTo;
+    memcpy(&helloTo, helloAddr, sizeof(helloTo));
+    int64_t lastHello = 0;
     while (*run && !stopRequested)
     {
+        const int64_t t = nowMs();
+        if (t - lastHello >= 1000)
+        {
+            // + who we are: with Azahar connected too, the 3DS tells the two apart
+            uint32_t helo[2] = {LINK_UDP_HELLO, LINK_CLIENT_MELONDS};
+            sendto(us, (const char*)helo, sizeof(helo), 0, (sockaddr*)&helloTo, sizeof(helloTo));
+            lastHello = t;
+        }
         if (!waitSock(us, 0, 20)) continue;
 
         LinkInputPacket pkt;

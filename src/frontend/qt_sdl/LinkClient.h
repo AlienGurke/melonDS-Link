@@ -205,7 +205,8 @@ private:
     void videoWorker();
     void sendTiles(const std::vector<uint16_t>& frame, uint32_t mode);
     void sendH264(const std::vector<uint16_t>& frame, uint32_t mode);
-    void inputLoop(intptr_t sock, std::atomic<bool>* run);
+    void inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* run);
+    void closeTcp();   // closes the control connection (sockMutex)
     static std::string markQos(intptr_t sock, const void* toSockaddrIn, bool voice, bool background);
 
     std::atomic<State> state { State::Disconnected };
@@ -402,7 +403,6 @@ private:
     // statistics for the log (every 10 s)
     void videoStats(int64_t now);
     bool statsReply(std::vector<uint8_t>& out);
-    std::future<std::vector<uint8_t>> statsFuture;
     int64_t statsSince = 0;
     uint64_t statsFrames = 0, statsBytes = 0, statsReceived = 0, statsLost = 0;
     int64_t statsAckDelaySum = 0, statsAckDelayN = 0, statsAckDelayMax = 0, statsQueueCuts = 0;
@@ -416,9 +416,14 @@ private:
 
     std::mutex reqMutex;   // serialises Request()
     std::mutex udpMutex;   // keeps udpSock alive for the video sender (not the requests)
-    intptr_t tcpSock = -1;
+    // closing / shutting down the control socket (never held while waiting for the 3DS):
+    // Disconnect wakes a request that waits without taking reqMutex
+    std::mutex sockMutex;
+    std::atomic<intptr_t> tcpSock { -1 };
     intptr_t udpSock = -1;
     uint32_t seq = 1;
+    // last member: destroyed first, while the mutexes its request uses still exist
+    std::future<std::vector<uint8_t>> statsFuture;
 };
 
 Client& Get();
