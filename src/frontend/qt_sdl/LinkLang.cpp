@@ -163,6 +163,8 @@ const Entry kTexts[] = {
     {"prep.asking", "Which save should be used? Please answer on the 3DS...", "Welcher Spielstand soll genommen werden? Bitte am 3DS antworten..."},
     {"prep.uploadpc", "Copying the PC save to the 3DS...", "Kopiere den PC-Spielstand auf den 3DS..."},
     {"prep.uploadfail", "The PC save could not be written to the 3DS", "Der PC-Spielstand konnte nicht auf den 3DS geschrieben werden"},
+    {"prep.savewait", "The last save is still going to the 3DS...", "Letzter Spielstand geht noch an den 3DS..."},
+    {"prep.savepending", "The last save is not on the 3DS yet - not started", "Letzter Spielstand noch nicht auf dem 3DS – nicht gestartet"},
     {"prep.cancel", "Cancel", "Abbrechen"},
 
     // ROM copy
@@ -261,6 +263,7 @@ const Entry kTexts[] = {
     {"bak.confirm", "Replace the save on the 3DS with the backup from %1?\n\nThe current save on the 3DS is kept as a backup.",
                     "Den Spielstand auf dem 3DS durch das Backup vom %1 ersetzen?\n\nDer aktuelle Spielstand auf dem 3DS wird als Backup aufgehoben."},
     {"bak.running", "This game is running in melonDS right now - quit it first.", "Dieses Spiel läuft gerade in melonDS – bitte zuerst beenden."},
+    {"bak.savepending", "The last save is not on the 3DS yet - backup not loaded.", "Letzter Spielstand noch nicht auf dem 3DS – Backup nicht geladen."},
     {"bak.done", "The backup is now the save on the 3DS.", "Das Backup ist jetzt der Spielstand auf dem 3DS."},
     {"bak.failed", "That did not work: %1", "Das hat nicht geklappt: %1"},
     {"bak.done3ds", "Backup loaded", "Backup geladen"},

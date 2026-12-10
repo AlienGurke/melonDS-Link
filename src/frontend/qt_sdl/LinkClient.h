@@ -118,6 +118,12 @@ public:
 
     // convenience wrappers for later steps (saves / ROMs)
     bool Stat(const std::string& path, uint64_t& size, bool& isDir);
+    // the same with what the 3DS said: 1 = there, 0 = not there (LINK_ERR_NOTFOUND only),
+    // -1 = no answer or another error (then nothing is known about the file)
+    int StatStatus(const std::string& path, uint64_t& size, bool& isDir);
+    // paths the link never writes to on the 3DS (3DS title data: the save of
+    // 0004000000185A00 must never be overwritten)
+    static bool ProtectedPath(const std::string& path);
     bool Read(const std::string& path, uint64_t offset, uint32_t length, std::vector<uint8_t>& out);
     bool Write(const std::string& path, uint64_t offset, const void* data, uint32_t length, bool create);
     bool SetStatusText(const std::string& text);

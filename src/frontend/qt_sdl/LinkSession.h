@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -33,6 +34,9 @@ class Session
 public:
     static Session& Get();
     ~Session();
+    // at exit (before the window and Qt go): ends the preparation, gives a save on its
+    // way a moment to reach the 3DS, stops the upload thread. Safe to call twice.
+    void Shutdown();
 
     // UI thread, called regularly. `saveDir` is melonDS' "SaveFilePath"
     // setting (empty = saves next to the ROM). Returns the local ROM path once
@@ -137,7 +141,7 @@ private:
     std::string syncSave(const std::string& remote, const std::string& localSave, const std::string& game);
     static bool readRemote(const std::string& path, bool& exists, std::vector<uint8_t>& data);
     int askOn3ds(const std::string& text);   // 0 = A, 1 = B, -1 failed, -2 cancelled
-    std::string lastSaveDir;
+    std::string lastSaveDir;   // (activeMutex)
     std::mutex bakMutex;
     uint32_t bakToken = 0;
     std::vector<std::string> bakPaths;   // the list last sent to the 3DS
@@ -165,13 +169,23 @@ private:
     std::string pendingRemoteSave, pendingGameName, pendingLocalSave;
     std::string activeLocalSave, activeRemoteSave, activeGameName;
 
-    // save upload queue (latest wins)
+    // save upload queue: one entry per game (a newer save of the same game replaces the
+    // waiting one; other games' saves are never pushed out)
+    struct PendingUpload
+    {
+        std::string remote;
+        std::vector<uint8_t> data;
+        bool backedUp = false;    // its backup on the PC is written
+        bool announced = false;   // "writing the save" / "will try again" already said
+        int64_t lastTry = 0;      // ms (steady clock) of the last failed try
+    };
     std::mutex upMutex;
     std::condition_variable upCv;
-    bool upPending = false;
-    std::string upRemote, upGame;
-    std::vector<uint8_t> upData;
-    std::atomic<bool> uploading { false };
+    std::map<std::string, PendingUpload> upQueue;   // by game name (upMutex)
+    std::string upActiveGame;                       // being sent right now (upMutex)
+    bool uploadsIdleLocked(const std::string& game) const;   // "" = all games
+    // waits (at most maxMs) until no save of `game` ("" = any) waits or goes to the 3DS
+    bool waitForUploads(const std::string& game, int maxMs);
     std::atomic<bool> stop { false };
     std::thread upThread;
 };

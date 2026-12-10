@@ -104,22 +104,51 @@ Session::Session()
 
 Session::~Session()
 {
+    Shutdown();
+}
+
+void Session::Shutdown()
+{
     cancel = true;
     if (prepThread.joinable()) prepThread.join();
 
-    // give a save that is still on its way a chance to reach the 3DS
-    for (int i = 0; i < 100; i++)
+    // give a save that is still on its way a chance to reach the 3DS (what does not get
+    // there stays on the PC: as the save and as a backup)
+    if (!stop)
     {
+        for (int i = 0; i < 100; i++)
         {
-            std::lock_guard<std::mutex> lock(upMutex);
-            if (!upPending && !uploading) break;
+            {
+                std::lock_guard<std::mutex> lock(upMutex);
+                if (uploadsIdleLocked("")) break;
+            }
+            if (Link::Get().GetState() != State::Connected) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
-        if (Link::Get().GetState() != State::Connected) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     stop = true;
     upCv.notify_all();
     if (upThread.joinable()) upThread.join();
+}
+
+bool Session::uploadsIdleLocked(const std::string& game) const
+{
+    if (game.empty()) return upQueue.empty() && upActiveGame.empty();
+    return upQueue.find(game) == upQueue.end() && upActiveGame != game;
+}
+
+bool Session::waitForUploads(const std::string& game, int maxMs)
+{
+    for (int waited = 0; ; waited += 100)
+    {
+        {
+            std::lock_guard<std::mutex> lock(upMutex);
+            if (uploadsIdleLocked(game)) return true;
+        }
+        if (waited >= maxMs || stop) return false;
+        upCv.notify_all();   // (try now rather than after the pause)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
 }
 
 std::string Session::BaseDir()
@@ -336,9 +365,16 @@ std::string Session::Tick(QWidget* parent, const std::string& saveDir)
 
     // a new game picked on the 3DS?
     LaunchRequest req;
-    if (!preparing && !restoring && Link::Get().TakeLaunchRequest(req))
+    if (!preparing && !restoring)
     {
+        // claimed before looking at `restoring` again: RestoreBackup sets that first and
+        // then looks at `preparing`, so the two never run at the same time
         preparing = true;
+        if (restoring || !Link::Get().TakeLaunchRequest(req))
+        {
+            preparing = false;
+            return "";
+        }
         prepDone = false;
         cancel = false;
         progressCur = 0;
@@ -347,7 +383,10 @@ std::string Session::Tick(QWidget* parent, const std::string& saveDir)
             std::lock_guard<std::mutex> lock(prepMutex);
             prepLabel = Tr("prep.preparing").arg(q(stripExt(fileNameOf(req.romPath)))).toStdString();
         }
-        lastSaveDir = saveDir;
+        {
+            std::lock_guard<std::mutex> lock(activeMutex);
+            lastSaveDir = saveDir;
+        }
         dialog = new QProgressDialog(q(prepLabel), Tr("prep.cancel"), 0, 0, parent);
         dialog->setWindowTitle("melonDS Link");
         dialog->setMinimumDuration(300);
@@ -407,7 +446,32 @@ void Session::prepare(LaunchRequest req, std::string saveDir)
         if (!err.empty()) return fail(err);
     }
 
-    // 2) save: bring the PC copy (where melonDS loads it from) in line with the 3DS
+    // 2) save: a save of this game still on its way to the 3DS goes first - otherwise the
+    // comparison below would see the old one there (and the new one could land on top later)
+    {
+        bool idle;
+        {
+            std::lock_guard<std::mutex> lock(upMutex);
+            idle = uploadsIdleLocked(game);
+        }
+        if (!idle)
+        {
+            {
+                std::lock_guard<std::mutex> lock(prepMutex);
+                prepLabel = TrS("prep.savewait");
+            }
+            for (int i = 0; i < 300 && !cancel && !waitForUploads(game, 0); i++)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (cancel) return fail(TrS("prep.cancelled"));
+            if (!waitForUploads(game, 0))
+            {
+                Log("Start abgebrochen: Spielstand von " + game + " noch nicht auf dem 3DS");
+                return fail(TrS("prep.savepending"));
+            }
+        }
+    }
+
+    // bring the PC copy (where melonDS loads it from) in line with the 3DS
     std::string dir = saveDir.empty() ? RomCacheDir() : saveDir;
     while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
     std::string localSave = dir + "/" + game + ".sav";
@@ -433,8 +497,13 @@ bool Session::readRemote(const std::string& path, bool& exists, std::vector<uint
     data.clear();
     uint64_t size = 0;
     bool isDir = false;
-    if (!c.Stat(path, size, isDir)) return c.GetState() == State::Connected;   // not there
-    if (isDir) return true;
+    // only "not found" means there is none: any other failure (a broken connection, an SD
+    // card error) must never look like "no save" - that would start the game fresh and
+    // its first save would replace the real one on the 3DS
+    const int st = c.StatStatus(path, size, isDir);
+    if (st < 0) return false;
+    if (st == 0) return true;   // not there
+    if (isDir) return false;
     exists = true;
     std::vector<uint8_t> chunk;
     for (uint64_t off = 0; off < size; )
@@ -558,7 +627,8 @@ std::string Session::RemoteSavePath(const std::string& romDir, const std::string
     std::string alt = romDir + "/" + base + ".sav";
     uint64_t size = 0;
     bool isDir = false;
-    if (!Link::Get().Stat(save, size, isDir) && Link::Get().Stat(alt, size, isDir)) return alt;
+    // the other place only if the usual one is certainly empty
+    if (Link::Get().StatStatus(save, size, isDir) == 0 && Link::Get().StatStatus(alt, size, isDir) == 1) return alt;
     return save;
 }
 
@@ -634,23 +704,21 @@ void Session::RestoreFrom3ds(const std::string& romPath, int index, uint32_t tok
 std::string Session::RestoreBackup(const std::string& romDir, const std::string& romName, const std::string& backupPath)
 {
     const std::string game = stripExt(romName);
+    // no game starts meanwhile (set before looking at `preparing`, see Tick)
+    const bool wasRestoring = restoring.exchange(true);
+    struct Done { std::atomic<bool>& r; bool keep; ~Done() { if (!keep) r = false; } } done { restoring, wasRestoring };
     {
         std::lock_guard<std::mutex> lock(activeMutex);
         if (!activeGameName.empty() && activeGameName == game && (!EmuActive || EmuActive()))
             return TrS("bak.running");
     }
+    // (Tick claims `preparing` for a moment even when no game was picked: not a start)
+    for (int i = 0; i < 10 && preparing; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     if (preparing) return TrS("bak.running");
     if (Link::Get().GetState() != State::Connected) return TrS("connect.first");
     // a save still on its way (e.g. written when the game was ended) goes first,
-    // so it cannot land on top of the backup afterwards
-    for (int i = 0; i < 300; i++)
-    {
-        {
-            std::lock_guard<std::mutex> lock(upMutex);
-            if (!upPending && !uploading) break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    // so it cannot land on top of the backup afterwards; if it does not get there: nothing
+    if (!waitForUploads(game, 30000)) return TrS("bak.savepending");
 
     std::vector<uint8_t> data;
     if (!readWholeFile(q(backupPath), data) || data.empty()) return backupPath;
@@ -664,7 +732,11 @@ std::string Session::RestoreBackup(const std::string& romDir, const std::string&
     if (!uploadNow(remote, data)) return TrS("prep.uploadfail");
 
     // the PC copy follows, so the next start sees both sides equal
-    std::string dir = lastSaveDir.empty() ? RomCacheDir() : lastSaveDir;
+    std::string dir;
+    {
+        std::lock_guard<std::mutex> lock(activeMutex);
+        dir = lastSaveDir.empty() ? RomCacheDir() : lastSaveDir;
+    }
     while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
     QString localSave = q(dir + "/" + game + ".sav");
     if (QFile::exists(localSave) || QFile::exists(q(RomCacheDir() + "/" + romName)))
@@ -911,10 +983,11 @@ void Session::OnSaveWritten(const std::string& localPath, const uint8_t* data, u
     }
     {
         std::lock_guard<std::mutex> lock(upMutex);
-        upRemote = remote;
-        upGame = game;
-        upData.assign(data, data + len);
-        upPending = true;
+        PendingUpload& u = upQueue[game];   // a waiting older save of this game is replaced
+        u.remote = remote;
+        u.data.assign(data, data + len);
+        u.backedUp = false;                 // (the new one gets its own backup)
+        u.lastTry = 0;
     }
     upCv.notify_one();
 }
@@ -923,6 +996,7 @@ bool Session::uploadNow(const std::string& remote, const std::vector<uint8_t>& d
 {
     Client& c = Link::Get();
     if (c.GetState() != State::Connected) return false;
+    if (remote.empty() || Client::ProtectedPath(remote)) return false;
     std::string tmp = remote + ".tmp";
     // the .tmp stays on the 3DS between uploads (it is the previous save after
     // each replace) and is only overwritten - much faster on the SD card
@@ -951,14 +1025,15 @@ bool Session::uploadNow(const std::string& remote, const std::vector<uint8_t>& d
 
 void Session::uploader()
 {
-    bool announcedRetry = false;
+    const auto msNow = [] { return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch()).count(); };
     while (!stop)
     {
-        std::string remote, game;
-        std::vector<uint8_t> data;
+        std::string game;
+        PendingUpload job;
         {
             std::unique_lock<std::mutex> lock(upMutex);
-            upCv.wait_for(lock, std::chrono::seconds(2), [this] { return upPending || stop || syncRequested || sessionPending; });
+            upCv.wait_for(lock, std::chrono::seconds(2), [this] { return !upQueue.empty() || stop || syncRequested || sessionPending; });
             if (stop) break;
             if (sessionPending)
             {
@@ -967,7 +1042,7 @@ void Session::uploader()
                 sendSessionNow();
                 continue;
             }
-            if (!upPending)
+            if (upQueue.empty())
             {
                 if (syncRequested.exchange(false))
                 {
@@ -976,28 +1051,34 @@ void Session::uploader()
                 }
                 continue;
             }
-            remote = upRemote;
-            game = upGame;
-            data = upData;
-            uploading = true;
-            upPending = false;
+            // the one tried longest ago (a game that keeps failing does not hold up the others)
+            auto it = upQueue.begin();
+            for (auto j = upQueue.begin(); j != upQueue.end(); ++j)
+                if (j->second.lastTry < it->second.lastTry) it = j;
+            game = it->first;
+            job = std::move(it->second);
+            upQueue.erase(it);
+            upActiveGame = game;
         }
 
         // the backup always works, even without a connection
-        if (!announcedRetry) WriteBackup(game, data.data(), (uint32_t)data.size());
-
-        if (!announcedRetry)
+        if (!job.backedUp)
+        {
+            WriteBackup(game, job.data.data(), (uint32_t)job.data.size());
+            job.backedUp = true;
+        }
+        if (!job.announced)
         {
             Link::Get().PostMessage(TrS("save.uploading"), Note::Save);
             Link::Get().SetStatusText(Link::Get().Tr3DS("save.uploading3ds"));
         }
         auto u0 = std::chrono::steady_clock::now();
-        bool ok = uploadNow(remote, data);
+        bool ok = uploadNow(job.remote, job.data);
         {
             double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - u0).count();
-            char line[160];
+            char line[200];
             snprintf(line, sizeof(line), "Spielstand %s: %s in %.1f s (%s)", ok ? "auf den 3DS geschrieben" : "Upload fehlgeschlagen",
-                     human(data.size()).c_str(), secs, game.c_str());
+                     human(job.data.size()).c_str(), secs, game.c_str());
             Log(line);
             if (ok)
             {
@@ -1009,27 +1090,30 @@ void Session::uploader()
         }
         if (ok)
         {
-            SetSyncedHash(game, hashOf(data.data(), data.size()));
+            SetSyncedHash(game, hashOf(job.data.data(), job.data.size()));
             Link::Get().PostMessage(TrS("save.done"), Note::Save);
             Link::Get().SetStatusText(q(Link::Get().Tr3DS("save.done3ds")).arg(QDateTime::currentDateTime().toString("HH:mm")).toStdString());
-            announcedRetry = false;
         }
-        else
         {
-            if (!announcedRetry)
-                Link::Get().PostMessage(TrS("save.retry"));
-            announcedRetry = true;
-            // try again later unless a newer save arrived meanwhile
             std::lock_guard<std::mutex> lock(upMutex);
-            if (!upPending)
+            if (!ok)
             {
-                upRemote = remote;
-                upGame = game;
-                upData = data;
-                upPending = true;
+                if (!job.announced) Link::Get().PostMessage(TrS("save.retry"));
+                // try again later - unless a newer save of the game came meanwhile (it
+                // replaces this one; both have their backup)
+                auto it = upQueue.find(game);
+                if (it == upQueue.end())
+                {
+                    job.announced = true;
+                    job.lastTry = msNow();
+                    upQueue[game] = std::move(job);
+                }
+                else
+                    it->second.announced = true;   // (said once is enough)
             }
+            upActiveGame.clear();
         }
-        uploading = false;
+        upCv.notify_all();
         if (!ok)
         {
             for (int i = 0; i < 20 && !stop; i++)

@@ -329,15 +329,32 @@ fail:
 
 bool Client::Stat(const std::string& path, uint64_t& size, bool& isDir)
 {
+    return StatStatus(path, size, isDir) == 1;
+}
+
+int Client::StatStatus(const std::string& path, uint64_t& size, bool& isDir)
+{
     uint16_t status;
     std::vector<uint8_t> out;
-    if (!Request(LINK_CMD_STAT, path.data(), (uint32_t)path.size(), status, &out)) return false;
-    if (status != LINK_OK || out.size() < sizeof(LinkStatResp)) return false;
+    if (!Request(LINK_CMD_STAT, path.data(), (uint32_t)path.size(), status, &out)) return -1;
+    if (status == LINK_ERR_NOTFOUND) return 0;
+    if (status != LINK_OK || out.size() < sizeof(LinkStatResp)) return -1;
     LinkStatResp r;
     memcpy(&r, out.data(), sizeof(r));
     size = r.size;
     isDir = r.isDir != 0;
-    return true;
+    return 1;
+}
+
+bool Client::ProtectedPath(const std::string& path)
+{
+    std::string l = path;
+    for (char& ch : l) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+    for (char& ch : l) if (ch == '\\') ch = '/';
+    // the 3DS's own title data (installed titles, their saves and extdata) and above all
+    // the save of 0004000000185A00
+    return l.find("0004000000185a00") != std::string::npos || l.find("00185a00") != std::string::npos ||
+           l.find("nintendo 3ds/") != std::string::npos;
 }
 
 bool Client::Read(const std::string& path, uint64_t offset, uint32_t length, std::vector<uint8_t>& out)
@@ -355,6 +372,7 @@ bool Client::Read(const std::string& path, uint64_t offset, uint32_t length, std
 
 bool Client::Write(const std::string& path, uint64_t offset, const void* data, uint32_t length, bool create)
 {
+    if (ProtectedPath(path)) { log("refused: no writing to " + path); return false; }
     std::vector<uint8_t> req(sizeof(LinkWriteReq) + path.size() + length);
     LinkWriteReq w = {};
     w.offset = offset;
@@ -533,6 +551,7 @@ broken:
 
 bool Client::Replace(const std::string& from, const std::string& to)
 {
+    if (ProtectedPath(from) || ProtectedPath(to)) { log("refused: no replacing " + to); return false; }
     std::vector<uint8_t> req(2 + from.size() + to.size());
     uint16_t fl = (uint16_t)from.size();
     memcpy(req.data(), &fl, 2);
