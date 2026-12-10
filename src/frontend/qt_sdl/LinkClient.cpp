@@ -432,8 +432,7 @@ bool Client::requestLocked(uint16_t cmd, const void* payload, uint32_t len,
         // once gets 4 s: a silent 3DS (closed, asleep, out of reach) is noticed quickly,
         // so reconnecting can start right away
         const bool quick = cmd == LINK_CMD_POLLEVENT || cmd == LINK_CMD_PING || cmd == LINK_CMD_HELLO ||
-                           cmd == LINK_CMD_STATUSTEXT || cmd == LINK_CMD_OPTIONS || cmd == LINK_CMD_SESSION ||
-                           cmd == LINK_CMD_PLAYING || cmd == LINK_CMD_VIDEOCAPS;
+                           cmd == LINK_CMD_STATUSTEXT || cmd == LINK_CMD_OPTIONS || cmd == LINK_CMD_SESSION;
         if (!recvAll(s, &r, sizeof(r), quick ? 4000 : 30000, &stopRequested)) goto fail;
         if (r.magic != LINK_MAGIC || r.seq != h.seq || r.cmd != (cmd | LINK_RESP) ||
             r.len > LINK_MAX_PAYLOAD)
