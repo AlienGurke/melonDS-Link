@@ -1033,6 +1033,7 @@ void Client::worker(std::string host)
             h264Failed = false;
             h264Capable = h264Supported && optionH264;
             h264Silent = 0;
+            h264NewConnection = true;
             linkGfInit();
             if (haveCaps && caps.size() >= 8)
             {
@@ -1364,6 +1365,19 @@ constexpr uint32_t kModeTop = 1;
 constexpr uint32_t kModeNoBottom = 4;
 constexpr int kTallW = 400;
 int tallHeight(uint32_t mode) { return (mode & kModeNoBottom) ? 240 : 480; }
+// H.264: bits a second of picture data (the parity comes on top, about half as much again),
+// as in Azahar-Link. The 3DS WiFi is 802.11b/g: a few MB/s at best and much less with other
+// traffic; Moonlight-N3DS streams steadily at 1.5-3 Mbit/s. At most: with the top screen by
+// its setting (sharper / balanced / smoother - what each got with a 30 fps game before, when
+// the encoder counted 60 frames a second), the bottom screen alone (its "smoother": less)
+constexpr int kH264MinRate = 1'000'000;
+constexpr int kH264StartRate = 2'500'000;
+constexpr int kH264TopMax[3] = {4'000'000, 3'000'000, 2'000'000};
+int h264RateMax(uint32_t mode, int profile)
+{
+    if (mode & kModeTop) return kH264TopMax[std::clamp(profile, 0, 2)];
+    return profile == 2 ? 2'000'000 : 3'000'000;
+}
 int codedHeight(uint32_t mode)
 {
     if (!(mode & kModeTop)) return LINK_H264_HEIGHT;
@@ -1488,8 +1502,10 @@ void Client::videoWorker()
             inputSqueeze = true;
             if (h264Capable && h264.IsOpen())
             {
-                h264Bitrate = std::max(2'000'000, (int)(h264Bitrate * 0.8));
+                h264Bitrate = std::max(kH264MinRate, (int)(h264Bitrate * 0.8));
                 h264.SetBitrate(h264Bitrate);
+                rateCutMs = nowMs();
+                statsRateCuts++;
             }
         }
 
@@ -1526,8 +1542,9 @@ void Client::videoWorker()
                 lastFrame = frame;
                 lastTop = topFrame;
             }
-            // (a key frame is due while nothing moves: asked for, or a packet got lost)
-            if (gotFrame || (!lastFrame.empty() && h264ForceKey))
+            // (a key frame is due while nothing moves: asked for, or a packet got lost; or the
+            // newest picture was held back while the receipts stood still)
+            if (gotFrame || (!lastFrame.empty() && (h264ForceKey || h264Held)))
             {
                 if (!top) sendH264(lastFrame, 0);
                 else if (lastTop.size() == (size_t)(kWidth * kHeight))
@@ -1676,6 +1693,8 @@ void Client::noteAckDelay(int64_t delay, int64_t now)
     ackDelayRecent = 0.7 * ackDelayRecent + 0.3 * (double)delay;
     statsAckDelaySum += delay;
     statsAckDelayN++;
+    rateDelaySum += delay;
+    rateDelayN++;
     statsAckDelayMax = std::max(statsAckDelayMax, delay);
 }
 
@@ -1764,7 +1783,16 @@ void Client::processAcks()
 
     int64_t now = nowMs();
     // how many packets went out that the 3DS has not confirmed yet: a real queue in the WiFi
-    if (valid) acksBehind = (int32_t)((videoSeq - 1) - aSeq);
+    if (valid)
+    {
+        acksBehind = (int32_t)((videoSeq - 1) - aSeq);
+        // (the receipts go further: the WiFi carries our packets)
+        if (aSeq != ackProgressSeq || ackProgressMs == 0)
+        {
+            ackProgressSeq = aSeq;
+            ackProgressMs = now;
+        }
+    }
     while (!inFlight.empty())
     {
         SentPacket& p = inFlight.front();
@@ -2743,9 +2771,9 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     const double kPaceBytesPerSec = h264Pace;
     const bool tall = (mode & kModeTop) != 0;
     if (frame.size() != (tall ? (size_t)kTallW * tallHeight(mode) : (size_t)(kWidth * kHeight))) return;
-    // with the top screen: sharper / balanced / smoother (rate, how coarse, effort), as in
-    // Azahar-Link (only the bottom screen: as ever, unless "Smoother": coarser, less data)
-    static constexpr int kTopRate[3] = {8'000'000, 6'000'000, 4'000'000};
+    // with the top screen: sharper / balanced / smoother (how coarse, effort; the rate: see
+    // h264RateMax), as in Azahar-Link (only the bottom screen: as ever, unless "Smoother":
+    // coarser, less data)
     static constexpr int kTopQp[3] = {30, 34, 40};
     const int quality = std::clamp(topQuality.load(), 0, 2);
     const int profile = tall ? quality : quality == 2 ? 2 : -1;
@@ -2760,11 +2788,18 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     {
         h264Mode = mode;
         h264Profile = profile;
-        if (tall) h264Bitrate = std::min(h264Bitrate, kTopRate[profile]);
+        if (h264NewConnection.exchange(false))
+        {
+            h264Bitrate = kH264StartRate;
+            rateDelayBase = 0;
+        }
+        h264Bitrate = std::clamp(h264Bitrate, kH264MinRate, h264RateMax(mode, profile));
+        // (opened for 60 a second as ever - the SPS stays the same -, then set to the frames
+        // a second it really gets, see below)
+        const bool wasOpen = h264.IsOpen();
         if (!h264.IsOpen() &&
             !(tall ? h264.Open(LINK_H264_WIDTH, codedHeight(mode), 60, h264Bitrate, kTopQp[profile], profile == 0)
-                   : h264.Open(LINK_H264_WIDTH, LINK_H264_HEIGHT, 60,
-                               profile == 2 ? std::min(h264Bitrate, 4'000'000) : h264Bitrate,
+                   : h264.Open(LINK_H264_WIDTH, LINK_H264_HEIGHT, 60, h264Bitrate,
                                profile == 2 ? 32 : 26)))
         {
             log("video: the H.264 encoder did not start - tiles instead");
@@ -2773,8 +2808,16 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
             videoResync = true;
             return;
         }
+        if (!wasOpen)
+        {
+            h264Fps = 60;
+            h264FpsMs = 0;   // (set below at once)
+        }
         inFlight.clear();
         h264UnrepairedMs = 0;   // (the new encoder starts with a key frame anyway)
+        ackProgressMs = 0;
+        h264Stalled = false;
+        rateWindowMs = 0;
         {
             std::lock_guard<std::mutex> lock(videoMutex);
             ackValid = ackNew = false;
@@ -2787,24 +2830,54 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         statReceived = statLost = 0;
     }
 
+    const int64_t rateNow = nowMs();
     // a queue in the WiFi: lower at once
     if (queueSqueeze.exchange(false))
     {
-        h264Bitrate = std::max(2'000'000, (int)(h264Bitrate * 0.7));
+        h264Bitrate = std::max(kH264MinRate, (int)(h264Bitrate * 0.7));
         h264.SetBitrate(h264Bitrate);
         h264Pace = 2.0e6;
+        rateCutMs = rateNow;
+        statsRateCuts++;
     }
-    // the data rate follows the WiFi: only heavy loss lowers it (losses come at 20 KB/s too)
-    if (statReceived + statLost >= 60)
+    // The data rate follows the WiFi, judged about once a second: down by 15-25 % as soon as
+    // more than 3 % of the packets get lost or the receipts come clearly later than usual (a
+    // queue builds up in front of the 3DS); up by 5 % only after 4 s without that, with few
+    // losses, and only while the pictures use the rate (a still picture proves nothing).
+    // (The losses here are mostly the WiFi's own - they come at 20 KB/s too -, but each one
+    // costs parity or a key frame, and a fuller WiFi loses more.)
+    if (rateWindowMs == 0)
     {
-        double loss = (double)statLost / (statReceived + statLost);
+        rateWindowMs = rateNow;
+        rateDelaySum = rateDelayN = 0;
+        rateDataBytes = 0;
+        statReceived = statLost = 0;
+    }
+    const uint32_t judged = statReceived + statLost;
+    if ((rateNow - rateWindowMs >= 1000 && judged >= 30) || rateNow - rateWindowMs >= 3000)
+    {
+        const double loss = judged ? (double)statLost / judged : 0.0;
+        const bool haveDelay = rateDelayN >= 10;
+        const double delay = haveDelay ? (double)rateDelaySum / rateDelayN : 0.0;
+        const double rise = haveDelay && rateDelayBase > 0 ? delay - rateDelayBase : 0.0;
+        const double used = (double)rateDataBytes * 8.0 * 1000.0 / (double)(rateNow - rateWindowMs);
         int rate = h264Bitrate;
-        if (loss > 0.08) rate = (int)(rate * 0.8);
-        else if (loss < 0.04) rate += 250'000;
-        // with the top screen at most what its setting allows
-        rate = std::clamp(rate, 2'000'000,
-                          (h264Mode & kModeTop) ? kTopRate[std::clamp(h264Profile, 0, 2)]
-                          : h264Profile == 2 ? 4'000'000 : 8'000'000);
+        if ((judged >= 30 && loss > 0.03) || rise > 20.0)
+        {
+            if (rateNow - rateCutMs >= 900)
+            {
+                rate = (int)(rate * (loss > 0.08 || rise > 50.0 ? 0.75 : 0.85));
+                rateCutMs = rateNow;
+                statsRateCuts++;
+            }
+        }
+        else if (judged >= 30 && loss < 0.015 && rise < 8.0 && rateNow - rateCutMs >= 4000 &&
+                 used >= 0.6 * h264Bitrate)
+        {
+            rate += std::max(50'000, rate / 20);
+            statsRateUps++;
+        }
+        rate = std::clamp(rate, kH264MinRate, h264RateMax(h264Mode, h264Profile));
         if (rate != h264Bitrate)
         {
             h264Bitrate = rate;
@@ -2813,6 +2886,14 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         // sending speed: slower while many get lost, back up slowly
         if (loss > 0.08) h264Pace = 2.0e6;
         else if (loss < 0.03) h264Pace = std::min(3.0e6, h264Pace + 0.25e6);
+        // the receipts' usual delay (the 3DS confirms with its input packets): a shorter one
+        // is taken at once, a longer one only slowly (a queue must not become the usual)
+        if (haveDelay)
+            rateDelayBase = rateDelayBase == 0 || delay < rateDelayBase ? delay
+                                                                         : 0.95 * rateDelayBase + 0.05 * delay;
+        rateWindowMs = rateNow;
+        rateDelaySum = rateDelayN = 0;
+        rateDataBytes = 0;
         statReceived = statLost = 0;
     }
 
@@ -2862,6 +2943,78 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         log("video: top screen at 60 pictures a second again");
     }
 
+    // The frames a second the encoder gets: its rate control gives each frame bitrate / fps,
+    // so a 30 fps game with the encoder at 60 got only half the rate (and a change of fps
+    // without it would double or halve the bytes per frame). By how far apart the pictures
+    // change, at most 30 while the top screen goes at 30; changed at most once a second
+    // (between the bands it stays as it is)
+    {
+        const double g = h264ContentGap;
+        int want = h264Fps;
+        if (g < 1.4) want = 60;
+        else if (g > 1.6 && g < 2.4) want = 30;
+        else if (g > 2.6) want = 20;
+        if (h264Half) want = std::min(want, 30);
+        if (want != h264Fps && (h264FpsMs == 0 || rateNow - h264FpsMs >= 1000))
+        {
+            h264Fps = want;
+            h264.SetFrameRate(want);
+            h264FpsMs = rateNow;
+        }
+        else if (h264FpsMs == 0)
+        {
+            h264.SetFrameRate(h264Fps);
+            h264FpsMs = rateNow;
+        }
+    }
+
+    // A dropout: for 50 ms the receipts went no further, and at least 3 packets sent 80 ms
+    // ago or earlier lie beyond the newest one confirmed (the 3DS confirms within ~30 ms as a
+    // rule; one or two lost at the end of the last frame are no dropout). Meanwhile no new
+    // frame - it would only queue up in front of the 3DS behind the ones that wait, and
+    // arrive late. Skipped before the encoder (h264Last stays), so its frames still follow
+    // one another; once the receipts go on, the newest picture goes. Packets with no receipt
+    // for 400 ms count as lost (processAcks), so a frame goes at least that often. Only once
+    // receipts came for this encoder at all.
+    size_t waiting = 0;
+    if (ackProgressMs != 0 && rateNow - ackProgressMs >= 50)
+    {
+        for (const SentPacket& p : inFlight)
+        {
+            if (p.sentMs > rateNow - 80) break;
+            if ((int32_t)(p.seq - ackProgressSeq) > 0) waiting++;
+        }
+    }
+    if (waiting >= 3)
+    {
+        if (!h264Stalled)
+        {
+            h264Stalled = true;
+            h264StallSince = rateNow;
+            statsStalls++;
+            // less data from now on (at most once in 0.9 s, as above)
+            if (rateNow - rateCutMs >= 900)
+            {
+                h264Bitrate = std::max(kH264MinRate, (int)(h264Bitrate * 0.8));
+                h264.SetBitrate(h264Bitrate);
+                rateCutMs = rateNow;
+                statsRateCuts++;
+            }
+        }
+        if (h264ForceKey || frame != h264Last)
+        {
+            h264Held = true;
+            statsStallHeld++;
+        }
+        return;   // (a key frame asked for stays due: h264ForceKey is left as it is)
+    }
+    if (h264Stalled)
+    {
+        h264Stalled = false;
+        statsStallMs += (uint64_t)(rateNow - h264StallSince);
+    }
+    h264Held = false;
+
     bool force = h264ForceKey.exchange(false);
     const int64_t now = nowMs();
     if (!force && frame == h264Last)
@@ -2880,6 +3033,10 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     {
         h264ChangedMs = now;
         h264Settled = false;
+        // how many DS frames apart the picture changes (for the frames a second, see above)
+        const uint64_t gap = curEmuFrame - h264ChangedEmu;
+        if (h264ChangedEmu != 0 && gap >= 1 && gap <= 6) h264ContentGap = 0.9 * h264ContentGap + 0.1 * (double)gap;
+        h264ChangedEmu = curEmuFrame;
     }
     if (force) h264Settled = true;
     h264Last = frame;
@@ -2898,6 +3055,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     }
     const auto encodeT1 = std::chrono::steady_clock::now();
     statsEncodeMs += std::chrono::duration<double, std::milli>(encodeT1 - encodeT0).count();
+    rateDataBytes += h264Out.size();
 
     sockaddr_in to;
     memcpy(&to, videoAddr, sizeof(to));
@@ -3067,15 +3225,19 @@ void Client::videoStats(int64_t now)
                      "(asked for by the 3DS %llu, after receipts %llu, still picture %llu, new encoder %llu, other %llu), "
                      "lost data packets %llu (in the first/middle/last third of their frame %llu/%llu/%llu), "
                      "lost parity packets %llu, "
-                     "target %d kbit/s, sent at %.2f MB/s, sending took %.1f ms on average (%.1f at "
-                     "most, of it %.1f encoding)",
+                     "target %d kbit/s for %d frames/s (lowered %llu times, raised %llu times), sent at %.2f MB/s, "
+                     "receipts stood still %llu times (%llu ms together, %llu pictures held back), "
+                     "sending took %.1f ms on average (%.1f at most, of it %.1f encoding)",
                      statsFrames / secs, statsBytes / 1024.0 / statsFrames, statsBytes / 1024.0 / secs, loss,
                      (unsigned long long)statsKeys, (unsigned long long)statsKeysBy[0],
                      (unsigned long long)statsKeysBy[1], (unsigned long long)statsKeysBy[2],
                      (unsigned long long)statsKeysBy[3], (unsigned long long)statsKeysBy[4],
                      (unsigned long long)statsLostData, (unsigned long long)statsLostPos[0],
                      (unsigned long long)statsLostPos[1], (unsigned long long)statsLostPos[2],
-                     (unsigned long long)statsLostParity, h264Bitrate / 1000, h264Pace / 1e6,
+                     (unsigned long long)statsLostParity, h264Bitrate / 1000, h264Fps,
+                     (unsigned long long)statsRateCuts, (unsigned long long)statsRateUps, h264Pace / 1e6,
+                     (unsigned long long)statsStalls, (unsigned long long)statsStallMs,
+                     (unsigned long long)statsStallHeld,
                      statsSendMs / statsFrames, statsSendMaxMs, statsEncodeMs / statsFrames));
         else
         log(strf("video: tiles %.1f frames/s, %.1f KB per frame, %.0f KB/s, %.1f %% lost, rate %.0f KB/s",
@@ -3170,6 +3332,8 @@ void Client::videoStats(int64_t now)
     std::fill(std::begin(statsKeysBy), std::end(statsKeysBy), 0);
     std::fill(std::begin(statsLostPos), std::end(statsLostPos), 0);
     statsLostData = statsLostParity = 0;
+    statsRateCuts = statsRateUps = 0;
+    statsStalls = statsStallMs = statsStallHeld = 0;
 }
 
 Client& Get()

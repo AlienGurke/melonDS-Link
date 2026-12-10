@@ -334,7 +334,27 @@ private:
     bool h264Settled = true;                  // a key frame went out since it stands still
     bool h264LossSinceKey = true;             // a data packet the 3DS could not rebuild since the last key frame
     bool h264SecondKey = false;               // one more key frame right after the first
-    int h264Bitrate = 8'000'000;
+    // bits a second of picture data the encoder aims at (the parity comes on top), for the
+    // frames a second it really gets (h264Fps) - see h264RateMax
+    int h264Bitrate = 2'500'000;
+    std::atomic<bool> h264NewConnection { false }; // back to the start rate (another WiFi, maybe)
+    int h264Fps = 60;                         // frames a second the encoder is set to (SetFrameRate)
+    int64_t h264FpsMs = 0;                    // ... since then
+    double h264ContentGap = 1.0;              // DS frames between changed pictures, lately (2: 30 fps)
+    uint64_t h264ChangedEmu = 0;              // the DS frame of the last changed picture
+    // the data rate's judgement, about once a second: receipts' delay in that time (and the
+    // usual one), picture data made, when it was last lowered
+    int64_t rateWindowMs = 0, rateDelaySum = 0, rateDelayN = 0, rateCutMs = 0;
+    double rateDelayBase = 0;
+    uint64_t rateDataBytes = 0;
+    uint64_t statsRateCuts = 0, statsRateUps = 0;
+    // the receipts stopped (a dropout of the WiFi): no new frames meanwhile, see sendH264
+    uint32_t ackProgressSeq = 0;
+    int64_t ackProgressMs = 0;                // when the receipts last went further (0: none yet)
+    bool h264Stalled = false;
+    bool h264Held = false;                    // a picture was held back meanwhile (it goes after)
+    int64_t h264StallSince = 0;
+    uint64_t statsStalls = 0, statsStallMs = 0, statsStallHeld = 0;
     double h264Pace = 3.0e6;                  // bytes a second a frame goes out at
     int h264Silent = 0;                       // statistics in a row in which the 3DS showed nothing
     std::vector<uint16_t> h264Last;
