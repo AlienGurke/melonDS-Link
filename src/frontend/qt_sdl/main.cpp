@@ -52,6 +52,8 @@
 #include "duckstation/gl/context.h"
 
 #include "main.h"
+#include "LinkClient.h"
+#include "LinkSession.h"
 #include "version.h"
 
 #include "Config.h"
@@ -536,6 +538,13 @@ int main(int argc, char** argv)
     // if we get here, all the existing emu instances should have been deleted already
     // but with this we make extra sure they are all deleted
     deleteAllEmuInstances();
+
+    // melonDS Link (after the emulators: their last save is written then): a save on its way
+    // gets its moment, then the connection ends (what waits for the 3DS gives up at once) and
+    // the work in the background finishes - before Qt and the link's objects go away under it
+    Link::Session::Get().Shutdown();
+    Link::Get().Disconnect();
+    if (!Link::WaitBackground(5000)) Link::Session::Log("exit: background work still running");
 
     delete camManager[0];
     delete camManager[1];

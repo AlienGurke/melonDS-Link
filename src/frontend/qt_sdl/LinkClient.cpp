@@ -3034,4 +3034,26 @@ Client& Get()
     return client;
 }
 
+static std::atomic<int> g_background { 0 };
+
+void Background(std::function<void()> fn)
+{
+    g_background++;
+    std::thread([fn = std::move(fn)]
+    {
+        fn();
+        g_background--;
+    }).detach();
+}
+
+bool WaitBackground(int maxMs)
+{
+    for (int waited = 0; g_background.load() > 0; waited += 20)
+    {
+        if (waited >= maxMs) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+}
+
 }

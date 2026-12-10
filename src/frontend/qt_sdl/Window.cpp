@@ -80,6 +80,7 @@
 #include "Window.h"
 #include "AboutDialog.h"
 #include "LinkClient.h"
+#include <QPointer>
 #include "LinkSession.h"
 #include "LinkActivity.h"
 #include "LinkPacing.h"
@@ -1067,7 +1068,9 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                         Link::Tr("test.askspeed")) != QMessageBox::Yes)
                     return;
                 emuInstance->osdAddMessage(0, "%s", Link::TrS("test.speedrunning").c_str());
-                std::thread([this]
+                // (the window may be gone when it ends: the results go through qApp)
+                QPointer<MainWindow> self(this);
+                Link::Background([self]
                 {
                     struct Cfg { uint32_t buf, piece, sleep; bool block; };
                     // non-blocking (current method) vs. blocking sends like ftpd
@@ -1121,24 +1124,26 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                             .arg(best.buf / 1024).arg(best.piece / 1024).arg((int)(bestRate / 1024));
                         Link::Session::Log(sum.toStdString());
                         text = Link::Tr("test.results") + "\n\n" + table + "\n" + sum + "\n\n" + Link::Tr("test.vary");
-                        QMetaObject::invokeMethod(this, [this, best]
+                        QMetaObject::invokeMethod(qApp, [self, best]
                         {
-                            globalCfg.SetInt("Link.SendBuf", (int)best.buf);
-                            globalCfg.SetInt("Link.SendPiece", (int)best.piece);
-                            globalCfg.SetInt("Link.SendPauseUs", (int)best.sleep);
-                            globalCfg.SetInt("Link.SendBlocking", best.block ? 1 : 0);
+                            if (!self) return;
+                            self->globalCfg.SetInt("Link.SendBuf", (int)best.buf);
+                            self->globalCfg.SetInt("Link.SendPiece", (int)best.piece);
+                            self->globalCfg.SetInt("Link.SendPauseUs", (int)best.sleep);
+                            self->globalCfg.SetInt("Link.SendBlocking", best.block ? 1 : 0);
                             Config::Save();
                         }, Qt::QueuedConnection);
                     }
                     else
                         text = Link::Tr("test.failed");
-                    QMetaObject::invokeMethod(this, [this, text]
+                    QMetaObject::invokeMethod(qApp, [self, text]
                     {
-                        QMessageBox box(QMessageBox::Information, "melonDS Link", text, QMessageBox::Ok, this);
+                        if (!self) return;
+                        QMessageBox box(QMessageBox::Information, "melonDS Link", text, QMessageBox::Ok, self);
                         box.setStyleSheet("QLabel{font-family: Consolas, monospace;}");
                         box.exec();
                     }, Qt::QueuedConnection);
-                }).detach();
+                });
             });
 
             QAction* actLinkSd = debugMenu->addAction("");
@@ -1151,7 +1156,8 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                     return;
                 }
                 emuInstance->osdAddMessage(0, "%s", Link::TrS("test.sdrunning").c_str());
-                std::thread([this]
+                QPointer<MainWindow> self(this);
+                Link::Background([self]
                 {
                     uint16_t status = 0;
                     std::vector<uint8_t> out;
@@ -1161,11 +1167,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                     Link::Session::Log("SD-Test: " + res);
                     QString text = QString::fromStdString(res);
                     text.replace(": ", ":\n").replace(", ", "\n");
-                    QMetaObject::invokeMethod(this, [this, text]
+                    QMetaObject::invokeMethod(qApp, [self, text]
                     {
-                        QMessageBox::information(this, Link::Tr("test.sdtitle"), text + "\n\n" + Link::Tr("test.inlog"));
+                        if (!self) return;
+                        QMessageBox::information(self, Link::Tr("test.sdtitle"), text + "\n\n" + Link::Tr("test.inlog"));
                     }, Qt::QueuedConnection);
-                }).detach();
+                });
             });
 
             QAction* actLinkHelp = menu->addAction("");
@@ -2683,7 +2690,7 @@ void MainWindow::onLinkTick()
                     {
                         emuInstance->osdAddMessage(0xFFA040, "%s", Link::Tr(key).arg(cs.battery).toStdString().c_str());
                         std::string t3 = QString::fromStdString(Link::Get().Tr3DS(key3)).arg(cs.battery).toStdString();
-                        std::thread([t3] { Link::Get().SetStatusText(t3); }).detach();
+                        Link::Background([t3] { Link::Get().SetStatusText(t3); });
                     }
                     break;
                 }
@@ -2754,7 +2761,7 @@ void MainWindow::onLinkTick()
             optsConn = conn;
             optsSent = (int)opts;
             jumpSent = linkJumpDays;
-            std::thread([opts] { Link::Get().SetOptions(opts); }).detach();
+            Link::Background([opts] { Link::Get().SetOptions(opts); });
         }
     }
 
@@ -2785,7 +2792,7 @@ void MainWindow::onLinkTick()
     // game runs; without one there is nothing to take
     if (!emuThread->emuIsActive() && Link::Get().TakeScreenshotRequest())
     {
-        std::thread([] { Link::Get().SetStatusText(Link::Get().Tr3DS("shot.nogame")); }).detach();
+        Link::Background([] { Link::Get().SetStatusText(Link::Get().Tr3DS("shot.nogame")); });
     }
 
     std::string rom = Link::Session::Get().Tick(this, localCfg.GetString("SaveFilePath"));

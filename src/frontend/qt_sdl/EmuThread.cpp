@@ -465,7 +465,7 @@ static void linkScreenshot(melonDS::NDS* nds, int mode)
 #endif
 
     std::string game = Link::Session::Get().ActiveGame();
-    std::thread([shot, game, mode]
+    Link::Background([shot, game, mode]
     {
         // encoding a PNG takes a moment: not on the emulator thread
         QString dir = QString::fromStdString(Link::Session::ScreenshotDir());
@@ -497,7 +497,7 @@ static void linkScreenshot(melonDS::NDS* nds, int mode)
         }
         else
             Link::Get().PostMessage(Link::TrS("shot.failed"));
-    }).detach();
+    });
 }
 
 EmuThread::EmuThread(EmuInstance* inst, QObject* parent) : QThread(parent)

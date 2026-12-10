@@ -129,6 +129,14 @@ void Session::Shutdown()
     stop = true;
     upCv.notify_all();
     if (upThread.joinable()) upThread.join();
+    // what did not get to the 3DS: on the PC it is the save anyway, and a backup too
+    std::lock_guard<std::mutex> lock(upMutex);
+    for (auto& [game, u] : upQueue)
+        if (!u.backedUp)
+        {
+            WriteBackup(game, u.data.data(), (uint32_t)u.data.size());
+            u.backedUp = true;
+        }
 }
 
 bool Session::uploadsIdleLocked(const std::string& game) const
@@ -335,7 +343,9 @@ std::string Session::Tick(QWidget* parent, const std::string& saveDir)
                 running = sessionName;
             }
             SendSession(running, true);
-            Link::Get().SetStatusText(prepError);
+            // (not in the UI thread: it may wait for a busy connection)
+            const std::string err = prepError;
+            Background([err] { Link::Get().SetStatusText(err); });
             prepError.clear();
             return "";
         }
@@ -652,7 +662,7 @@ std::vector<Session::Backup> Session::Backups(const std::string& game)
 
 void Session::SendBackupList(const std::string& romPath)
 {
-    std::thread([this, romPath]
+    Background([this, romPath]
     {
         auto list = Backups(stripExt(fileNameOf(romPath)));
         uint32_t token;
@@ -669,13 +679,13 @@ void Session::SendBackupList(const std::string& romPath)
         memcpy(payload.data() + 4, text.data(), text.size());
         uint16_t status = 0;
         Link::Get().Request(LINK_CMD_BACKUPLIST, payload.data(), (uint32_t)payload.size(), status);
-    }).detach();
+    });
 }
 
 void Session::RestoreFrom3ds(const std::string& romPath, int index, uint32_t token)
 {
     restoring = true;
-    std::thread([this, romPath, index, token]
+    Background([this, romPath, index, token]
     {
         Client& c = Link::Get();
         std::string path;
@@ -698,7 +708,7 @@ void Session::RestoreFrom3ds(const std::string& romPath, int index, uint32_t tok
         else c.SetStatusText(c.Tr3DS("bak.failed3ds") + ": " + err);
         c.PostMessage(err.empty() ? TrS("bak.done") : Tr("bak.failed").arg(q(err)).toStdString());
         restoring = false;
-    }).detach();
+    });
 }
 
 std::string Session::RestoreBackup(const std::string& romDir, const std::string& romName, const std::string& backupPath)
@@ -980,6 +990,12 @@ void Session::OnSaveWritten(const std::string& localPath, const uint8_t* data, u
         if (activeLocalSave.empty() || localPath != activeLocalSave) return;
         remote = activeRemoteSave;
         game = activeGameName;
+    }
+    if (stop)
+    {
+        // melonDS is ending and nothing goes to the 3DS any more: at least the backup
+        WriteBackup(game, data, len);
+        return;
     }
     {
         std::lock_guard<std::mutex> lock(upMutex);

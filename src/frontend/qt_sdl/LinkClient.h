@@ -428,6 +428,13 @@ private:
 
 Client& Get();
 
+// work that must not hold up the caller (a request to the 3DS from the UI or the emulator
+// thread): its own thread, counted, so the end of melonDS can wait for it (WaitBackground)
+// instead of tearing down what it still uses
+void Background(std::function<void()> fn);
+// waits until no Background work runs (at most maxMs); false: some still runs
+bool WaitBackground(int maxMs);
+
 }
 
 #endif
