@@ -2455,6 +2455,7 @@ void Client::sendTiles(const std::vector<uint16_t>& frame, uint32_t mode)
         shownSource.assign(kAllPixels, 0);
         tileLevel.assign(kAllTiles, 255);   // send everything
         inFlight.clear();
+        nackWait.clear();
         {
             std::lock_guard<std::mutex> lock(videoMutex);
             ackValid = ackNew = false;
