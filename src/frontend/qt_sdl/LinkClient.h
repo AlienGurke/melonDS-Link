@@ -349,6 +349,7 @@ private:
     // usual one), picture data made, when it was last lowered
     int64_t rateWindowMs = 0, rateDelaySum = 0, rateDelayN = 0, rateCutMs = 0;
     double rateDelayBase = 0;
+    int rateRiseN = 0;   // judgements in a row with the receipts clearly later than usual
     uint64_t rateDataBytes = 0;
     uint64_t statsRateCuts = 0, statsRateUps = 0;
     // the receipts stopped (a dropout of the WiFi): no new frames meanwhile, see sendH264
@@ -429,6 +430,11 @@ private:
     // held back by the limit; of those sent again confirmed / still lost
     std::atomic<uint32_t> statsNacks { 0 }, statsNackSeqs { 0 }, statsResent { 0 }, statsResentOld { 0 },
         statsResentLimited { 0 };
+    // packets asked for that were not needed: confirmed already, or (the rest of a frame) sent
+    // too recently for the 3DS to have missed them
+    std::atomic<uint32_t> statsResentUnneeded { 0 };
+    // the quickest receipt lately (ms, about the round trip; 0: none yet) - for the input thread
+    std::atomic<int64_t> resendRttMs { 0 };
     uint64_t statsResentOk = 0, statsResentLost = 0;
     void stopH264Sender();
     std::unique_ptr<TilePool> tilePool;      // made by the video thread, ends with it

@@ -1750,21 +1750,43 @@ void Client::pickResends(const LinkVideoNack& nk, std::vector<std::vector<uint8_
     size_t n = 0;
     for (uint32_t b = 0; b < 32; b++)
         if ((nk.mask >> b) & 1) seqs[n++] = nk.seq + b;
-    statsNackSeqs += (uint32_t)n;
     std::vector<uint32_t> picked;
     {
         std::lock_guard<std::mutex> lock(resendMutex);
-        if (resendRing.empty()) return;
+        if (resendRing.empty())
+        {
+            statsNackSeqs += (uint32_t)n;
+            return;
+        }
         if (nk.flags & LINK_NACK_TAIL)
         {
-            // the rest of a frame: every packet of it from seq on that went out already
-            for (uint32_t sq = nk.seq; n < seqs.size(); sq++)
+            // the rest of a frame: the packets of it from seq on that went out already - but
+            // only those the 3DS could have had when it asked. It asks after some ms without a
+            // packet of the frame; one that went out later than that (the sender was held up
+            // a few ms, then caught up) is on its way, not lost - sending it again only doubled
+            // it (the log: ~50 packets a second sent again, all of them there already). Could
+            // have been there: sent a round trip (+2 ms) before the request came, or at most
+            // 2 ms after the packet before it, which the 3DS has.
+            const ResendSlot& prev = resendRing[(nk.seq - 1) % kResendRing];
+            const int64_t closeMs = prev.valid && prev.seq == nk.seq - 1 && prev.frame == nk.frameId
+                                        ? prev.sentMs + 2 : INT64_MIN;
+            const int64_t oldMs = now - resendRttMs.load() - 2;
+            uint32_t later = 0;
+            for (uint32_t sq = nk.seq, i = 0; n < seqs.size() && i < kResendRing; sq++, i++)
             {
                 const ResendSlot& sl = resendRing[sq % kResendRing];
                 if (!sl.valid || sl.seq != sq || sl.frame != nk.frameId) break;
+                if (sl.sentMs > oldMs && sl.sentMs > closeMs)
+                {
+                    later++;
+                    continue;
+                }
                 seqs[n++] = sq;
             }
+            statsNackSeqs += later;
+            statsResentUnneeded += later;
         }
+        statsNackSeqs += (uint32_t)n;
         for (size_t i = 0; i < n; i++)
         {
             ResendSlot& sl = resendRing[seqs[i] % kResendRing];
@@ -1804,15 +1826,30 @@ void Client::pickResends(const LinkVideoNack& nk, std::vector<std::vector<uint8_
 
 // sends the packets picked above at once, past the pacing of the frames (they are few, and
 // the 3DS waits for them), from the picture's socket: the 3DS takes them like the first time
+// (input thread, after the receipts that came with the request were noted: a packet they
+// confirm is not sent - ackedRing is written by this thread only, so no lock to read it)
 void Client::sendResends(const std::vector<std::vector<uint8_t>>& out)
 {
     sockaddr_in to;
     memcpy(&to, videoAddr, sizeof(to));
     std::lock_guard<std::mutex> lock(udpMutex);
     if (udpSock == -1) return;
+    uint32_t sent = 0;
     for (const auto& pk : out)
+    {
+        LinkFramePacket hdr;
+        memcpy(&hdr, pk.data(), sizeof(hdr));
+        if (ackedRing[hdr.seq & (kAckRing - 1)] == hdr.seq)
+        {
+            statsResentUnneeded++;
+            std::lock_guard<std::mutex> nlock(nackMutex);   // (not sent: nothing to wait for)
+            if (nackedSeq[hdr.seq & (kNackRing - 1)] == hdr.seq) nackedMs[hdr.seq & (kNackRing - 1)] = 0;
+            continue;
+        }
         sendto((sock_t)udpSock, (const char*)pk.data(), (int)pk.size(), 0, (sockaddr*)&to, sizeof(to));
-    statsResent += (uint32_t)out.size();
+        sent++;
+    }
+    statsResent += sent;
 }
 
 void Client::noteAckDelay(int64_t delay, int64_t now)
@@ -1825,6 +1862,7 @@ void Client::noteAckDelay(int64_t delay, int64_t now)
         ackMinSince = now;
     }
     else ackMinCur = std::min(ackMinCur, delay);
+    resendRttMs = std::min<int64_t>(100, std::min(ackMinPrev, ackMinCur));
     ackDelayRecent = 0.7 * ackDelayRecent + 0.3 * (double)delay;
     statsAckDelaySum += delay;
     statsAckDelayN++;
@@ -2000,6 +2038,9 @@ void Client::processAcks()
         if (lost) countLost(p, false);
         else
         {
+            // a packet that went again, confirmed before it counted as lost (its first one may
+            // have come late, or the one sent again came quickly): for the log only
+            if (p.h264 && resentRecently(p.seq)) statsResentOk++;
             statReceived++;
             statsReceived++;
             watchReceived++;
@@ -3031,15 +3072,19 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         rateCutMs = rateNow;
         statsRateCuts++;
     }
-    // The data rate follows the WiFi, judged about once a second: down by 15-25 % as soon as
-    // more than 3 % of the packets get lost or the receipts come clearly later than usual (a
-    // queue builds up in front of the 3DS); up by 5 % only after 4 s without that, with few
+    // The data rate follows the WiFi, judged about once a second: down by 15 % (25 % when it
+    // is bad) only when more than 3 % of the packets got lost (packets the 3DS asked for again
+    // count as lost here), or when the receipts came more than 40 ms later than usual in two
+    // judgements in a row (a queue that stays in front of the 3DS); a dropout (the receipts
+    // stand still, below) lowers it at once. Up by 5 % only after 4 s without that, with few
     // losses, and only while the pictures use the rate (a still picture proves nothing).
-    // (The losses here are mostly the WiFi's own - they come at 20 KB/s too -, but each one
-    // costs parity or a key frame, and a fuller WiFi loses more.)
+    // Calm on purpose: a lost packet now costs a round trip (asked for again), not a key
+    // frame, and the log showed it lowered 1-3 times every 10 s for receipts 20 ms late
+    // with nothing lost - each time a blurrier picture for nothing.
     if (rateWindowMs == 0)
     {
         rateWindowMs = rateNow;
+        rateRiseN = 0;
         rateDelaySum = rateDelayN = 0;
         rateDataBytes = 0;
         statReceived = statLost = 0;
@@ -3053,12 +3098,16 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         const double rise = haveDelay && rateDelayBase > 0 ? delay - rateDelayBase : 0.0;
         const double used = (double)rateDataBytes * 8.0 * 1000.0 / (double)(rateNow - rateWindowMs);
         int rate = h264Bitrate;
-        if ((judged >= 30 && loss > 0.03) || rise > 20.0)
+        rateRiseN = rise > 40.0 ? rateRiseN + 1 : 0;
+        const bool lossy = judged >= 30 && loss > 0.03;
+        const bool queued = rateRiseN >= 2;
+        if (lossy || queued)
         {
             if (rateNow - rateCutMs >= 900)
             {
-                rate = (int)(rate * (loss > 0.08 || rise > 50.0 ? 0.75 : 0.85));
+                rate = (int)(rate * (loss > 0.08 || (queued && rise > 80.0) ? 0.75 : 0.85));
                 rateCutMs = rateNow;
+                rateRiseN = 0;   // (lowered: the queue gets two judgements again to drain)
                 statsRateCuts++;
             }
         }
@@ -3249,7 +3298,12 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     bool key = false;
     if (!h264.Encode(h264Yuv.data(), force, nowMs(), h264Out, key) || h264Out.empty())
     {
+        // not sent (an error - the encoder no longer leaves frames out): the picture goes
+        // again with the next look even if nothing moves then, else the 3DS kept showing the
+        // older one until the next change
         if (force) h264ForceKey = true;   // try again with the next picture
+        h264Last.clear();
+        h264Held = true;
         return;
     }
     const auto encodeT1 = std::chrono::steady_clock::now();
@@ -3440,9 +3494,9 @@ void Client::videoStats(int64_t now)
                      statsSendMs / statsFrames, statsSendMaxMs, statsEncodeMs / statsFrames,
                      !nack3ds ? "lost packets not asked for again (older 3DS app)"
                               : strf("lost packets asked for again %u times (%u packets), sent again %u (no longer "
-                                     "kept %u, held back by the limit %u), confirmed after that %llu, lost after all %llu",
+                                     "kept %u, held back by the limit %u, not needed %u), confirmed after that %llu, lost after all %llu",
                                      statsNacks.exchange(0), statsNackSeqs.exchange(0), statsResent.exchange(0),
-                                     statsResentOld.exchange(0), statsResentLimited.exchange(0),
+                                     statsResentOld.exchange(0), statsResentLimited.exchange(0), statsResentUnneeded.exchange(0),
                                      (unsigned long long)statsResentOk, (unsigned long long)statsResentLost).c_str()));
         else
         log(strf("video: tiles %.1f frames/s, %.1f KB per frame, %.0f KB/s, %.1f %% lost, rate %.0f KB/s",
