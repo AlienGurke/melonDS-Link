@@ -1018,7 +1018,10 @@ void Client::worker(std::string host)
             // what the 3DS app understands for the picture
             uint16_t st = 0;
             std::vector<uint8_t> caps;
-            bool haveCaps = Request(LINK_CMD_VIDEOCAPS, nullptr, 0, st, &caps) && st == LINK_OK && caps.size() >= 4;
+            // (we send lost H.264 packets again when the 3DS asks: older apps ignore this)
+            const uint32_t pcCaps = LINK_VIDCAP_NACK;
+            bool haveCaps = Request(LINK_CMD_VIDEOCAPS, &pcCaps, sizeof(pcCaps), st, &caps) && st == LINK_OK &&
+                            caps.size() >= 4;
             uint32_t c = 0;   // (a u32: later bits are beyond the first byte)
             if (haveCaps) memcpy(&c, caps.data(), 4);
             tileRs = (c & LINK_VIDCAP_TILE_RS) != 0;
@@ -1030,6 +1033,7 @@ void Client::worker(std::string host)
             echoOk = (c & LINK_VIDCAP_ECHO) != 0;
             h264Supported = H264Encoder::Available() && (c & LINK_VIDCAP_H264) != 0;
             h264Rs = h264Supported && (c & LINK_VIDCAP_H264_RS) != 0;
+            nack3ds = h264Supported && (c & LINK_VIDCAP_NACK) != 0;
             h264Failed = false;
             h264Capable = h264Supported && optionH264;
             h264Silent = 0;
@@ -1208,11 +1212,36 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
         }
         if (!waitSock(us, 0, 20)) continue;
 
-        LinkInputPacket pkt;
+        // what came: the 3DS's input packets, and (LINK_VIDCAP_NACK) its requests for lost
+        // picture packets. The requests are looked at first (only noted: the receipts in the
+        // input packets beside them must not count those packets lost in the meantime), the
+        // buttons go to melonDS next, the packets go again last
+        constexpr int kBatch = 32;
+        std::array<std::array<uint8_t, 64>, kBatch> dgrams;
+        std::array<int, kBatch> dlen {};
+        int nd = 0;
         sockaddr_in from = {};
         socklen_t flen = sizeof(from);
-        while (recvfrom(us, (char*)&pkt, sizeof(pkt), 0, (sockaddr*)&from, &flen) == (int)sizeof(pkt))
+        for (; nd < kBatch; nd++)
         {
+            flen = sizeof(from);
+            int got = (int)recvfrom(us, (char*)dgrams[nd].data(), (int)dgrams[nd].size(), 0, (sockaddr*)&from, &flen);
+            if (got <= 0) break;
+            dlen[nd] = got;
+        }
+        std::vector<std::vector<uint8_t>> resends;
+        for (int i = 0; i < nd; i++)
+        {
+            if (dlen[i] != (int)sizeof(LinkVideoNack)) continue;
+            LinkVideoNack nk;
+            memcpy(&nk, dgrams[i].data(), sizeof(nk));
+            if (nk.magic == LINK_NACK_MAGIC) pickResends(nk, resends);
+        }
+        LinkInputPacket pkt;
+        for (int i = 0; i < nd; i++)
+        {
+            if (dlen[i] != (int)sizeof(pkt)) continue;
+            memcpy(&pkt, dgrams[i].data(), sizeof(pkt));
             if (pkt.magic != LINK_MAGIC) continue;
             // Azahar is the active emulator on the 3DS: no buttons, no picture, no echo -
             // only the state of the console
@@ -1314,6 +1343,7 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
                     }
             }
         }
+        if (!resends.empty()) sendResends(resends);
     }
 }
 
@@ -1676,11 +1706,113 @@ void Client::h264SendLoop()
                 if (udpSock == -1) break;
                 sendto((sock_t)udpSock, (const char*)pk.data(), (int)pk.size(), 0, (sockaddr*)&to, sizeof(to));
             }
+            keepForResend(pk);
             sentBytes += pk.size();
             const auto due = t0 + std::chrono::microseconds((long long)(sentBytes * 1e6 / pace));
             paceUntil(due, [this] { return h264SendAbort.load(); });
         }
     }
+}
+
+// Every H.264 packet that went out is kept a while (the last kResendRing), so the 3DS can ask
+// for it again (LINK_VIDCAP_NACK) - kept as it went, the 3DS takes it like the first time.
+// Kept once it went out (not when handed to this thread): a packet still waiting here cannot
+// be asked for (the 3DS asks for the rest of a frame it has not seen the end of).
+void Client::keepForResend(const std::vector<uint8_t>& pk)
+{
+    if (pk.size() < sizeof(LinkFramePacket) || pk.size() > LINK_FRAME_MAX_BYTES) return;
+    LinkFramePacket hdr;
+    memcpy(&hdr, pk.data(), sizeof(hdr));
+    std::lock_guard<std::mutex> lock(resendMutex);
+    if (resendRing.empty()) resendRing.resize(kResendRing);
+    ResendSlot& sl = resendRing[hdr.seq % kResendRing];
+    sl.valid = true;
+    sl.seq = hdr.seq;
+    sl.frame = hdr.frameId;
+    sl.sentMs = nowMs();
+    sl.resentMs = 0;
+    sl.resends = 0;
+    sl.len = (uint16_t)pk.size();
+    memcpy(sl.bytes.data(), pk.data(), pk.size());
+}
+
+// The 3DS asks for packets again (input thread). Each goes at most twice, and not again
+// within 10 ms (the same request may come twice); only packets sent in the last 300 ms (the
+// 3DS waits ~30 ms for them); at most 48 every 100 ms (~0.7 MB/s on top of the picture at
+// worst - a WiFi that loses that much needs less data, not more). The ones picked are noted
+// for processAcks: it waits for their receipt instead of counting them lost.
+void Client::pickResends(const LinkVideoNack& nk, std::vector<std::vector<uint8_t>>& out)
+{
+    statsNacks++;
+    if (!h264Capable || !haveVideoAddr) return;
+    const int64_t now = nowMs();
+    std::array<uint32_t, 64> seqs;
+    size_t n = 0;
+    for (uint32_t b = 0; b < 32; b++)
+        if ((nk.mask >> b) & 1) seqs[n++] = nk.seq + b;
+    statsNackSeqs += (uint32_t)n;
+    std::vector<uint32_t> picked;
+    {
+        std::lock_guard<std::mutex> lock(resendMutex);
+        if (resendRing.empty()) return;
+        if (nk.flags & LINK_NACK_TAIL)
+        {
+            // the rest of a frame: every packet of it from seq on that went out already
+            for (uint32_t sq = nk.seq; n < seqs.size(); sq++)
+            {
+                const ResendSlot& sl = resendRing[sq % kResendRing];
+                if (!sl.valid || sl.seq != sq || sl.frame != nk.frameId) break;
+                seqs[n++] = sq;
+            }
+        }
+        for (size_t i = 0; i < n; i++)
+        {
+            ResendSlot& sl = resendRing[seqs[i] % kResendRing];
+            if (!sl.valid || sl.seq != seqs[i] || now - sl.sentMs > 300)
+            {
+                statsResentOld++;
+                continue;
+            }
+            if (sl.resends >= 2 || (sl.resentMs != 0 && now - sl.resentMs < 10)) continue;
+            if (now - resendWindowMs >= 100)
+            {
+                resendWindowMs = now;
+                resendWindowN = 0;
+            }
+            if (resendWindowN >= 48)
+            {
+                statsResentLimited++;
+                continue;
+            }
+            resendWindowN++;
+            sl.resends++;
+            sl.resentMs = now;
+            out.emplace_back(sl.bytes.begin(), sl.bytes.begin() + sl.len);
+            picked.push_back(seqs[i]);
+        }
+    }
+    if (!picked.empty())
+    {
+        std::lock_guard<std::mutex> nlock(nackMutex);
+        for (uint32_t sq : picked)
+        {
+            nackedSeq[sq & (kNackRing - 1)] = sq;
+            nackedMs[sq & (kNackRing - 1)] = now;
+        }
+    }
+}
+
+// sends the packets picked above at once, past the pacing of the frames (they are few, and
+// the 3DS waits for them), from the picture's socket: the 3DS takes them like the first time
+void Client::sendResends(const std::vector<std::vector<uint8_t>>& out)
+{
+    sockaddr_in to;
+    memcpy(&to, videoAddr, sizeof(to));
+    std::lock_guard<std::mutex> lock(udpMutex);
+    if (udpSock == -1) return;
+    for (const auto& pk : out)
+        sendto((sock_t)udpSock, (const char*)pk.data(), (int)pk.size(), 0, (sockaddr*)&to, sizeof(to));
+    statsResent += (uint32_t)out.size();
 }
 
 void Client::noteAckDelay(int64_t delay, int64_t now)
@@ -1796,6 +1928,44 @@ void Client::processAcks()
             ackProgressMs = now;
         }
     }
+    // a packet counted lost: what it means for the picture (see below). (afterResend: it
+    // went again and no receipt came - the 3DS, which asked for it, also asks for the key
+    // frame itself if it really lacks it; its receipt may only have been left out, as one
+    // far behind the newest seq is not in the receipts' 64)
+    const auto countLost = [&](const SentPacket& p, bool afterResend)
+    {
+        for (uint16_t t : p.tiles) tileLevel[t] = 255;
+        // a data packet not confirmed: the 3DS could not rebuild it from the parity (it
+        // confirms a rebuilt one as if it had arrived) and waits for a key frame - unless
+        // one went out after it already (as in Azahar-Link: switching the top screen on,
+        // the 3DS misses packets while its decoder starts anew, and each would ask for a
+        // key frame again). The 3DS asks for the key frame itself; the receipts only stand
+        // in if it does not (see videoWorker). And for a while more repair packets go with
+        // every frame. A lost parity packet breaks nothing.
+        if (p.h264 && !p.parity)
+        {
+            statsLostData++;
+            if (p.parts != 0) statsLostPos[std::min(2, p.index * 3 / p.parts)]++;
+            if ((int32_t)(p.seq - h264KeySeq) >= 0)
+            {
+                if (h264UnrepairedMs == 0 && !afterResend) h264UnrepairedMs = nowMs();
+                h264BoostUntil = nowMs() + 20'000;
+                h264LossSinceKey = true;
+            }
+        }
+        else if (p.h264) statsLostParity++;
+        if (p.h264) halfLost++;
+        statLost++;
+        statsLost++;
+        watchLost++;
+    };
+    // the 3DS asked for it again and it went again (LINK_VIDCAP_NACK) not long ago
+    const auto resentRecently = [&](uint32_t sq)
+    {
+        const uint32_t slot = sq & (kNackRing - 1);
+        std::lock_guard<std::mutex> nlock(nackMutex);
+        return nackedSeq[slot] == sq && nackedMs[slot] != 0 && now - nackedMs[slot] < 250;
+    };
     while (!inFlight.empty())
     {
         SentPacket& p = inFlight.front();
@@ -1819,33 +1989,15 @@ void Client::processAcks()
         // H.264 waits longer as well: a wrong "lost" costs a key frame there
         if (!received && now - p.sentMs > (p.h264 ? 400 : p.fec ? 600 : 150)) lost = true;
         if (!received && !lost) break;
-        if (lost)
+        if (lost && p.h264 && resentRecently(p.seq))
         {
-            for (uint16_t t : p.tiles) tileLevel[t] = 255;
-            // a data packet not confirmed: the 3DS could not rebuild it from the parity (it
-            // confirms a rebuilt one as if it had arrived) and waits for a key frame - unless
-            // one went out after it already (as in Azahar-Link: switching the top screen on,
-            // the 3DS misses packets while its decoder starts anew, and each would ask for a
-            // key frame again). The 3DS asks for the key frame itself; the receipts only stand
-            // in if it does not (see videoWorker). And for a while more repair packets go with
-            // every frame. A lost parity packet breaks nothing.
-            if (p.h264 && !p.parity)
-            {
-                statsLostData++;
-                if (p.parts != 0) statsLostPos[std::min(2, p.index * 3 / p.parts)]++;
-                if ((int32_t)(p.seq - h264KeySeq) >= 0)
-                {
-                    if (h264UnrepairedMs == 0) h264UnrepairedMs = nowMs();
-                    h264BoostUntil = nowMs() + 20'000;
-                    h264LossSinceKey = true;
-                }
-            }
-            else if (p.h264) statsLostParity++;
-            if (p.h264) halfLost++;
-            statLost++;
-            statsLost++;
-            watchLost++;
+            // it went again: its receipt comes a round trip later (waited for aside, so the
+            // packets behind it are judged as usual meanwhile)
+            nackWait.push_back(std::move(p));
+            inFlight.pop_front();
+            continue;
         }
+        if (lost) countLost(p, false);
         else
         {
             statReceived++;
@@ -1855,6 +2007,32 @@ void Client::processAcks()
             noteAckDelay(now - p.sentMs, now);
         }
         inFlight.pop_front();
+    }
+
+    // Packets that went again: confirmed - the frame was saved (no key frame); for the data
+    // rate they still count as lost (the WiFi lost them once). No receipt 250 ms after going
+    // again: lost after all, as above
+    for (auto it = nackWait.begin(); it != nackWait.end();)
+    {
+        const int32_t d = (int32_t)(aSeq - it->seq);
+        const bool got = (valid && d >= 0 && d < 64 && ((aMask >> d) & 1)) ||
+                         ackedRing[it->seq & (kAckRing - 1)] == it->seq;
+        if (got)
+        {
+            statsResentOk++;
+            statLost++;
+            halfLost++;
+            statsReceived++;
+            watchReceived++;
+            it = nackWait.erase(it);
+        }
+        else if (!resentRecently(it->seq) || nackWait.size() > 512)
+        {
+            statsResentLost++;
+            countLost(*it, true);
+            it = nackWait.erase(it);
+        }
+        else ++it;
     }
 
     // Nearly everything "lost": receipts far behind (the WiFi queues our packets) or ahead of
@@ -2825,6 +3003,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
             h264.SetBitrate(h264Bitrate);
         }
         inFlight.clear();
+        nackWait.clear();
         h264UnrepairedMs = 0;   // (the new encoder starts with a key frame anyway)
         ackProgressMs = 0;
         h264Stalled = false;
@@ -3246,7 +3425,7 @@ void Client::videoStats(int64_t now)
                      "lost parity packets %llu, "
                      "target %d kbit/s for %d frames/s (lowered %llu times, raised %llu times), sent at %.2f MB/s, "
                      "receipts stood still %llu times (%llu ms together, %llu pictures held back), "
-                     "sending took %.1f ms on average (%.1f at most, of it %.1f encoding)",
+                     "sending took %.1f ms on average (%.1f at most, of it %.1f encoding); %s",
                      statsFrames / secs, statsBytes / 1024.0 / statsFrames, statsBytes / 1024.0 / secs, loss,
                      (unsigned long long)statsKeys, (unsigned long long)statsKeysBy[0],
                      (unsigned long long)statsKeysBy[1], (unsigned long long)statsKeysBy[2],
@@ -3257,7 +3436,13 @@ void Client::videoStats(int64_t now)
                      (unsigned long long)statsRateCuts, (unsigned long long)statsRateUps, h264Pace / 1e6,
                      (unsigned long long)statsStalls, (unsigned long long)statsStallMs,
                      (unsigned long long)statsStallHeld,
-                     statsSendMs / statsFrames, statsSendMaxMs, statsEncodeMs / statsFrames));
+                     statsSendMs / statsFrames, statsSendMaxMs, statsEncodeMs / statsFrames,
+                     !nack3ds ? "lost packets not asked for again (older 3DS app)"
+                              : strf("lost packets asked for again %u times (%u packets), sent again %u (no longer "
+                                     "kept %u, held back by the limit %u), confirmed after that %llu, lost after all %llu",
+                                     statsNacks.exchange(0), statsNackSeqs.exchange(0), statsResent.exchange(0),
+                                     statsResentOld.exchange(0), statsResentLimited.exchange(0),
+                                     (unsigned long long)statsResentOk, (unsigned long long)statsResentLost).c_str()));
         else
         log(strf("video: tiles %.1f frames/s, %.1f KB per frame, %.0f KB/s, %.1f %% lost, rate %.0f KB/s",
                  statsFrames / secs, statsBytes / 1024.0 / statsFrames, statsBytes / 1024.0 / secs, loss,
@@ -3351,6 +3536,7 @@ void Client::videoStats(int64_t now)
     std::fill(std::begin(statsKeysBy), std::end(statsKeysBy), 0);
     std::fill(std::begin(statsLostPos), std::end(statsLostPos), 0);
     statsLostData = statsLostParity = 0;
+    statsResentOk = statsResentLost = 0;
     statsRateCuts = statsRateUps = 0;
     statsStalls = statsStallMs = statsStallHeld = 0;
 }

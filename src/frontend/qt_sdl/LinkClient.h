@@ -290,6 +290,9 @@ private:
         uint16_t index = 0, parts = 0;   // H.264 data packet: its place in the frame, of how many
     };
     std::deque<SentPacket> inFlight;        // sent, not yet confirmed by the 3DS
+    // H.264 packets the receipts showed missing but that went again: waiting for their
+    // receipt (video thread)
+    std::deque<SentPacket> nackWait;
     uint32_t videoFrameId = 0;
     uint32_t videoSeq = 0;
     uint32_t refreshCursor = 0;
@@ -390,6 +393,43 @@ private:
     int32_t yuvLutK13 = 0, yuvLutK23 = 0;
     // the packets of a frame go out in their own thread (meanwhile the next one is made)
     void h264SendLoop();
+    // H.264 packets sent again when the 3DS asks (LINK_VIDCAP_NACK), as in Azahar-Link: the
+    // last ones that went out, with their bytes (written by the sender thread, read by the
+    // input thread)
+    static constexpr uint32_t kResendRing = 512;   // ~2 s of pictures (slot = seq % size)
+    struct ResendSlot
+    {
+        bool valid = false;
+        uint32_t seq = 0, frame = 0;
+        int64_t sentMs = 0;      // when it first went out
+        int64_t resentMs = 0;    // when it last went again (0: never)
+        uint8_t resends = 0;
+        uint16_t len = 0;
+        std::array<uint8_t, LINK_FRAME_MAX_BYTES> bytes {};
+    };
+    std::mutex resendMutex;
+    std::vector<ResendSlot> resendRing;      // (resendMutex) kResendRing slots once used
+    int64_t resendWindowMs = 0;              // (resendMutex) the limit: packets per 100 ms
+    uint32_t resendWindowN = 0;
+    void keepForResend(const std::vector<uint8_t>& pk);   // sender thread, each packet sent
+    /// input thread: picks the packets asked for that are still kept and not just sent again
+    /// (copies into `out`) and notes them for processAcks. Sending is left to the caller,
+    /// after the buttons of the same moment
+    void pickResends(const LinkVideoNack& nk, std::vector<std::vector<uint8_t>>& out);
+    void sendResends(const std::vector<std::vector<uint8_t>>& out);
+    // seqs sent again: their receipt is waited for instead of counting them lost at once
+    // (nackMutex, its own: the input thread notes them before the buttons of the same moment,
+    // and must never wait for processAcks, which holds videoMutex a while)
+    std::mutex nackMutex;
+    static constexpr uint32_t kNackRing = 1024;
+    std::array<uint32_t, kNackRing> nackedSeq {};
+    std::array<int64_t, kNackRing> nackedMs {};
+    std::atomic<bool> nack3ds { false };     // the 3DS asks for lost packets (LINK_VIDCAP_NACK)
+    // statistics (10 s): requests, packets asked for, sent again, no longer kept (or too old),
+    // held back by the limit; of those sent again confirmed / still lost
+    std::atomic<uint32_t> statsNacks { 0 }, statsNackSeqs { 0 }, statsResent { 0 }, statsResentOld { 0 },
+        statsResentLimited { 0 };
+    uint64_t statsResentOk = 0, statsResentLost = 0;
     void stopH264Sender();
     std::unique_ptr<TilePool> tilePool;      // made by the video thread, ends with it
     bool timerPeriodSet = false;             // Windows: 1 ms timer while connected (pacing)
