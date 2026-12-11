@@ -2793,7 +2793,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         h264Profile = profile;
         if (h264NewConnection.exchange(false))
         {
-            h264Bitrate = kH264StartRate;
+            h264Bitrate = kH264StartRate / 30 * std::max(30, h264Fps);
             rateDelayBase = 0;
         }
         h264Bitrate = std::clamp(h264Bitrate, kH264MinRate, h264RateMax(mode, profile, h264Fps));
