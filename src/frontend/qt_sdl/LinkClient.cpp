@@ -2813,8 +2813,16 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
         }
         if (!wasOpen)
         {
-            h264Fps = 60;
-            h264FpsMs = 0;   // (set below at once)
+            // the new encoder counts 60 a second: set below at once to h264Fps, which stays -
+            // h264Bitrate is meant for it (back to 60 here, the fps change below would halve
+            // the rate of a 30 fps game with every new encoder: top screen, its setting)
+            h264FpsMs = 0;
+        }
+        else
+        {
+            // the encoder stays (a new connection, H.264 switched on again ...): it gets the
+            // rate as set above (the start rate, or the clamp)
+            h264.SetBitrate(h264Bitrate);
         }
         inFlight.clear();
         h264UnrepairedMs = 0;   // (the new encoder starts with a key frame anyway)
