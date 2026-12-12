@@ -934,7 +934,11 @@ void Client::worker(std::string host)
         setNonBlocking(ts, true);
         connect(ts, (sockaddr*)&tcpAddr, sizeof(tcpAddr));
         // a 3DS in the same WiFi answers far quicker (a few ms; a closed port: refused at once)
-        bool ok = waitSock(ts, 1, fast ? 450 : 1500);
+        // (fast knocking: 1.2 s on the first port, where the 3DS listens after its socket restart.
+        // Right after waking its answer can take longer than 450 ms - a knock given up then
+        // left a half-made connection in its queue, and the knocks after it were not answered
+        // for 10-20 s; the other ports stay quick)
+        bool ok = waitSock(ts, 1, fast ? (portIndex == 0 ? 1200 : 450) : 1500);
         if (ok)
         {
             int err = 0;
