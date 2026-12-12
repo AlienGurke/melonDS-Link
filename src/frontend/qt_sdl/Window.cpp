@@ -2771,6 +2771,12 @@ void MainWindow::onLinkTick()
         static uint32_t sentConn = 0;
         uint32_t conn = Link::Get().ConnectionCount();
         std::string running = linkRunningGame();
+        static std::string seenGame = "\x01";
+        if (running != seenGame)
+        {
+            seenGame = running;
+            Link::Get().GameChanged();   // (its last picture never goes again)
+        }
         if (st == Link::State::Connected && (running != sentGame || conn != sentConn))
         {
             sentGame = running;
@@ -2807,6 +2813,11 @@ void MainWindow::onLinkTick()
         return;
     }
     Link::Session::Get().SetActiveSave(emuInstance->ndsSave ? emuInstance->ndsSave->GetPath() : "");
+    // the game picked on the 3DS runs: the old one's last picture never goes again, and the
+    // 3DS hears it now - also when it is the same game again (the name did not change, so the
+    // check above never told it, and the 3DS kept waiting with the text)
+    Link::Get().GameChanged();
+    Link::Session::Get().SendSession(linkRunningGame());
 
     QString filename = file.join('|');
     recentFileList.removeAll(filename);

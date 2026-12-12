@@ -84,6 +84,9 @@ public:
     State GetState() const { return state.load(); }
     // counts up on every successful (re)connect
     uint32_t ConnectionCount() const { return connectCount.load(); }
+    // another game runs (or none): the picture thread forgets the last picture, so it never
+    // goes to the 3DS again (a key frame asked for while the next game loaded sent it)
+    void GameChanged() { videoGameChanged = true; }
     std::string GetHost();
 
     // latest input from the 3DS; invalid if nothing arrived for 500 ms
@@ -330,6 +333,7 @@ private:
     std::atomic<bool> h264Supported { false };// the 3DS decodes H.264, we can encode it
     std::atomic<bool> h264Failed { false };   // it did not work this connection: tiles
     std::atomic<bool> h264ForceKey { false };
+    std::atomic<bool> videoGameChanged { false };   // see GameChanged
     std::atomic<bool> h264KeyWanted { false };// the 3DS asks for a key frame (input packets)
     bool h264Rs = false;                      // the 3DS repairs with Reed-Solomon parity
     int64_t h264KeyMs = 0;                    // when the last key frame went out

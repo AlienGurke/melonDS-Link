@@ -1614,6 +1614,15 @@ void Client::videoWorker()
                 curEmuFrame = pendingEmuFrame;
             }
         }
+        if (videoGameChanged.exchange(false))
+        {
+            // (a picture taken just now may still be the old game's: dropped too)
+            lastFrame.clear();
+            lastTop.clear();
+            gotFrame = false;
+            h264Held = false;
+            tileHeld = false;
+        }
         // our clock - the picture's time stamp (see LINK_ECHO_MAGIC)
         if (gotFrame) emuClockOff = (uint32_t)nowMs() - madeMs(curEmuFrame);
         if (!haveVideoAddr) continue;
