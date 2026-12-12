@@ -3011,6 +3011,19 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     const double kPaceBytesPerSec = h264Pace;
     const bool tall = (mode & kModeTop) != 0;
     if (frame.size() != (tall ? (size_t)kTallW * tallHeight(mode) : (size_t)(kWidth * kHeight))) return;
+    // At most 60 pictures a second: the 3DS shows no more. Fast forward made up to 90 a
+    // second (12.12.): the WiFi choked (16 % lost, key frames, the picture 0.5 s behind).
+    // The newest picture goes with the next round instead (held).
+    {
+        static int64_t lastSendMs = 0;
+        const int64_t t = nowMs();
+        if (!h264ForceKey && lastSendMs && t - lastSendMs < 14 && t >= lastSendMs)
+        {
+            h264Held = true;
+            return;
+        }
+        lastSendMs = t;
+    }
     // with the top screen: sharper / balanced / smoother (how coarse, effort; the rate: see
     // h264RateMax), as in Azahar-Link (only the bottom screen: as ever, unless "Smoother":
     // coarser, less data)
