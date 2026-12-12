@@ -881,7 +881,7 @@ void Client::worker(std::string host)
     // after a connection ended because the 3DS was closed or lost: knock fast for a minute
     // (it is back within seconds of being opened, and its socket restarts come 4 s apart -
     // a knock every 2 s with 1.5 s waits, one port after the other, often missed them)
-    const int64_t fastKnockMs = 60000;
+    const int64_t fastKnockMs = 600000;   // 10 min: the lid may stay closed a while (a knock every ~0.65 s is cheap on the LAN)
     int64_t fastUntil = 0;      // knock fast until then (nowMs)
     int64_t lostAt = 0;         // the connection ended (0: not reconnecting after a loss)
     int64_t firstAnswerAt = 0;  // the 3DS first answered a knock after that (even "refused")
