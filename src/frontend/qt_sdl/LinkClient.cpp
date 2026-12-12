@@ -173,7 +173,24 @@ void paceUntil(std::chrono::steady_clock::time_point due, Abort abort)
     constexpr auto margin = microseconds(300);
 #endif
     auto now = steady_clock::now();
+#ifdef _WIN32
+    // A high resolution timer of this thread's own, not timeBeginPeriod(1): that changes the
+    // timer of the whole program (in Azahar-Link the game's window then went black for a
+    // frame now and then, 10./11.12.)
+    thread_local struct PaceTimer
+    {
+        HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        ~PaceTimer() { if (h) CloseHandle(h); }
+    } timer;
+    if (due - now > margin + microseconds(200) && !abort() && timer.h)
+    {
+        LARGE_INTEGER rel;   // negative: relative, in 100 ns
+        rel.QuadPart = -(LONGLONG)(duration_cast<nanoseconds>(due - margin - now).count() / 100);
+        if (SetWaitableTimer(timer.h, &rel, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer.h, INFINITE);
+    }
+#else
     if (due - now > margin + microseconds(200) && !abort()) std::this_thread::sleep_until(due - margin);
+#endif
     while (steady_clock::now() < due && !abort())
         std::this_thread::yield();
 }
@@ -286,8 +303,8 @@ void Client::Connect(const std::string& host)
     stopRequested = false;
     state = State::Connecting;
 #ifdef _WIN32
-    // the picture's packets are spread out by short sleeps (see paceUntil)
-    if (!timerPeriodSet) timerPeriodSet = timeBeginPeriod(1) == TIMERR_NOERROR;
+    // (the picture's packets are spread out by short sleeps: see paceUntil - no
+    // timeBeginPeriod(1) any more, it changed the timer of the whole program)
 #endif
     thread = std::thread(&Client::worker, this, host);
     videoThread = std::thread(&Client::videoWorker, this);
