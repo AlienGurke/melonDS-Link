@@ -506,6 +506,10 @@ private:
     // Disconnect wakes a request that waits without taking reqMutex
     std::mutex sockMutex;
     std::atomic<intptr_t> tcpSock { -1 };
+    // the connection is over (the 3DS closed or lost, or Disconnect): a request waiting for the
+    // 3DS gives up within 100 ms - shutdown alone does not wake a wait on Windows, and the play
+    // time exchange waited out its 30 s timeout before knocking could start
+    std::atomic<bool> connAbort { false };
     intptr_t udpSock = -1;
     uint32_t seq = 1;
     // last member: destroyed first, while the mutexes its request uses still exist

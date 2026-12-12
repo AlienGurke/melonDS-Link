@@ -313,6 +313,7 @@ void Client::Connect(const std::string& host)
 void Client::Disconnect()
 {
     stopRequested = true;
+    connAbort = true;
     videoCv.notify_all();
     h264SendCv.notify_all();
     // wake whatever waits for the 3DS right now (without the request lock, which it holds):
@@ -432,7 +433,7 @@ int Client::TryRequest(uint16_t cmd, const void* payload, uint32_t len,
 bool Client::requestLocked(uint16_t cmd, const void* payload, uint32_t len,
                            uint16_t& status, std::vector<uint8_t>* out)
 {
-    if (tcpSock == -1) return false;
+    if (tcpSock == -1 || connAbort) return false;
     sock_t s = (sock_t)tcpSock.load();
 
     LinkHeader h = {};
@@ -440,8 +441,8 @@ bool Client::requestLocked(uint16_t cmd, const void* payload, uint32_t len,
     h.cmd = cmd;
     h.seq = seq++;
     h.len = len;
-    if (!sendAll(s, &h, sizeof(h), 5000, &stopRequested)) goto fail;
-    if (len && !sendAll(s, payload, len, 5000, &stopRequested)) goto fail;
+    if (!sendAll(s, &h, sizeof(h), 5000, &connAbort)) goto fail;
+    if (len && !sendAll(s, payload, len, 5000, &connAbort)) goto fail;
 
     {
         LinkHeader r = {};
@@ -450,13 +451,13 @@ bool Client::requestLocked(uint16_t cmd, const void* payload, uint32_t len,
         // so reconnecting can start right away
         const bool quick = cmd == LINK_CMD_POLLEVENT || cmd == LINK_CMD_PING || cmd == LINK_CMD_HELLO ||
                            cmd == LINK_CMD_STATUSTEXT || cmd == LINK_CMD_OPTIONS || cmd == LINK_CMD_SESSION;
-        if (!recvAll(s, &r, sizeof(r), quick ? 4000 : 30000, &stopRequested)) goto fail;
+        if (!recvAll(s, &r, sizeof(r), quick ? 4000 : 30000, &connAbort)) goto fail;
         if (r.magic != LINK_MAGIC || r.seq != h.seq || r.cmd != (cmd | LINK_RESP) ||
             r.len > LINK_MAX_PAYLOAD)
             goto fail;
 
         std::vector<uint8_t> tmp(r.len);
-        if (r.len && !recvAll(s, tmp.data(), r.len, 10000, &stopRequested)) goto fail;
+        if (r.len && !recvAll(s, tmp.data(), r.len, 10000, &connAbort)) goto fail;
         status = r.status;
         if (out) out->swap(tmp);
         return true;
@@ -556,8 +557,8 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
     LinkHeader resp = {};
     uint64_t total = 0;
     std::vector<uint8_t> buf(1024 * 1024), raw;
-    if (!sendAll(s, &h, sizeof(h), 5000, &stopRequested) || !sendAll(s, req.data(), req.size(), 5000, &stopRequested)) goto broken;
-    if (!recvAll(s, &resp, sizeof(resp), 10000, &stopRequested) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
+    if (!sendAll(s, &h, sizeof(h), 5000, &connAbort) || !sendAll(s, req.data(), req.size(), 5000, &connAbort)) goto broken;
+    if (!recvAll(s, &resp, sizeof(resp), 10000, &connAbort) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
         resp.cmd != (cmd | LINK_RESP))
         goto broken;
     if (resp.status != LINK_OK)
@@ -565,13 +566,13 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
         if (resp.len) { std::vector<uint8_t> junk(resp.len); recvAll(s, junk.data(), resp.len); }
         return 0;
     }
-    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &stopRequested)) goto broken;
+    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &connAbort)) goto broken;
 
     if (!compressed)
     {
         while (got < total)
         {
-            if (!waitSockAbort(s, 0, 10000, &stopRequested)) goto broken;
+            if (!waitSockAbort(s, 0, 10000, &connAbort)) goto broken;
             size_t want = (size_t)std::min<uint64_t>(buf.size(), total - got);
             int n = recv(s, (char*)buf.data(), (int)want, 0);
             if (n <= 0) goto broken;
@@ -587,7 +588,7 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
         while (got < total)
         {
             LinkStreamBlock b;
-            if (!recvAll(s, &b, sizeof(b), 10000, &stopRequested)) goto broken;
+            if (!recvAll(s, &b, sizeof(b), 10000, &connAbort)) goto broken;
             if (b.rawLen == 0 || b.rawLen > LINK_STREAM_BLOCK_SIZE || b.rawLen > total - got) goto broken;
             wire += sizeof(b);
             if (b.mode == LINK_BLOCK_FILL)
@@ -596,11 +597,11 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
             }
             else if (b.mode == LINK_BLOCK_RAW)
             {
-                if (b.encLen != b.rawLen || !recvAll(s, raw.data(), b.rawLen, 10000, &stopRequested)) goto broken;
+                if (b.encLen != b.rawLen || !recvAll(s, raw.data(), b.rawLen, 10000, &connAbort)) goto broken;
             }
             else if (b.mode == LINK_BLOCK_LZ4)
             {
-                if (b.encLen == 0 || b.encLen > buf.size() || !recvAll(s, buf.data(), b.encLen, 10000, &stopRequested)) goto broken;
+                if (b.encLen == 0 || b.encLen > buf.size() || !recvAll(s, buf.data(), b.encLen, 10000, &connAbort)) goto broken;
                 int n = LZ4_decompress_safe((const char*)buf.data(), (char*)raw.data(), (int)b.encLen, (int)b.rawLen);
                 if (n != (int)b.rawLen) goto broken;
             }
@@ -646,7 +647,7 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
     uint32_t megabytes = settings.megabytes;
     bytesPerSec = 0;
     std::lock_guard<std::mutex> lock(reqMutex);
-    if (tcpSock == -1) return false;
+    if (tcpSock == -1 || connAbort) return false;
     sock_t s = (sock_t)tcpSock.load();
 
     LinkHeader h = {};
@@ -659,8 +660,8 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
     std::vector<uint8_t> buf(1024 * 1024);
     auto t0 = std::chrono::steady_clock::now();
     (void)megabytes;
-    if (!sendAll(s, &h, sizeof(h), 5000, &stopRequested) || !sendAll(s, &settings, sizeof(settings), 5000, &stopRequested)) goto broken;
-    if (!recvAll(s, &resp, sizeof(resp), 10000, &stopRequested) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
+    if (!sendAll(s, &h, sizeof(h), 5000, &connAbort) || !sendAll(s, &settings, sizeof(settings), 5000, &connAbort)) goto broken;
+    if (!recvAll(s, &resp, sizeof(resp), 10000, &connAbort) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
         resp.cmd != (LINK_CMD_SPEEDTEST | LINK_RESP))
         goto broken;
     if (resp.status != LINK_OK)
@@ -668,11 +669,11 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
         if (resp.len) { std::vector<uint8_t> junk(resp.len); recvAll(s, junk.data(), resp.len); }
         return false;   // e.g. an older 3DS app that does not know the test
     }
-    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &stopRequested)) goto broken;
+    if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &connAbort)) goto broken;
     t0 = std::chrono::steady_clock::now();
     while (got < total)
     {
-        if (!waitSockAbort(s, 0, 10000, &stopRequested)) goto broken;
+        if (!waitSockAbort(s, 0, 10000, &connAbort)) goto broken;
         int n = recv(s, (char*)buf.data(), (int)std::min<uint64_t>(buf.size(), total - got), 0);
         if (n <= 0) goto broken;
         got += (uint64_t)n;
@@ -877,6 +878,21 @@ void Client::worker(std::string host)
     bool everConnected = false;
     int portIndex = 0;     // which of the LINK_TCP_PORTS
     int failedTries = 0;   // no answer in a row (after ~10 s: say why that may be, once)
+    // after a connection ended because the 3DS was closed or lost: knock fast for a minute
+    // (it is back within seconds of being opened, and its socket restarts come 4 s apart -
+    // a knock every 2 s with 1.5 s waits, one port after the other, often missed them)
+    const int64_t fastKnockMs = 60000;
+    int64_t fastUntil = 0;      // knock fast until then (nowMs)
+    int64_t lostAt = 0;         // the connection ended (0: not reconnecting after a loss)
+    int64_t firstAnswerAt = 0;  // the 3DS first answered a knock after that (even "refused")
+    int knockTries = 0;         // tries since then
+    unsigned fastStep = 0;
+    // the pause after a try that got nothing: 200 ms while knocking fast, else 500 ms
+    auto knockPause = [this](bool fast)
+    {
+        for (int i = 0; i < (fast ? 4 : 10) && !stopRequested; i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    };
 
     // keep trying until the user disconnects
     while (!stopRequested)
@@ -886,17 +902,52 @@ void Client::worker(std::string host)
         // --- TCP connect (non-blocking with timeout) ---
         // the 3DS takes the first free of LINK_TCP_PORTS (one can stay taken ~60 s after the
         // app ended): the last one that worked first, then the others in turn
+        // Fast knocking: the 3DS listens on the first free port, after a restart of its socket
+        // service nearly always the first one - that one every other try (0 1 0 2 ...)
+        const bool fast = lostAt != 0 && nowMs() < fastUntil;
+        if (fast)
+        {
+            static const int fastPorts[4] = {0, 1, 0, 2};
+            portIndex = fastPorts[fastStep++ % 4] % LINK_TCP_PORTS;
+            // and a datagram to its input port: the 3DS counts anything that reaches it as a
+            // sign that its socket service works again (it then does not restart it under a
+            // connection being made); its check log shows which came first. Not a hello: that
+            // would make the 3DS send its buttons to this throwaway socket
+            sock_t ks = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (ks != (sock_t)-1)
+            {
+                sockaddr_in ka = tcpAddr;
+                ka.sin_port = htons(LINK_UDP_PORT);
+                const uint32_t knock = 0;
+                sendto(ks, (const char*)&knock, sizeof(knock), 0, (sockaddr*)&ka, sizeof(ka));
+                closesock(ks);
+            }
+        }
+        if (lostAt) knockTries++;
         tcpAddr.sin_port = htons((uint16_t)(LINK_TCP_PORT + portIndex));
         sock_t ts = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (ts == (sock_t)-1)
+        {
+            knockPause(fast);
+            continue;
+        }
         setNonBlocking(ts, true);
         connect(ts, (sockaddr*)&tcpAddr, sizeof(tcpAddr));
-        bool ok = waitSock(ts, 1, 1500);   // a 3DS in the same WiFi answers far quicker
+        // a 3DS in the same WiFi answers far quicker (a few ms; a closed port: refused at once)
+        bool ok = waitSock(ts, 1, fast ? 450 : 1500);
         if (ok)
         {
             int err = 0;
             socklen_t elen = sizeof(err);
             getsockopt(ts, SOL_SOCKET, SO_ERROR, (char*)&err, &elen);
             ok = (err == 0);
+#ifdef _WIN32
+            const bool refused = err == WSAECONNREFUSED;
+#else
+            const bool refused = err == ECONNREFUSED;
+#endif
+            // (refused: the 3DS is awake and answers, only not on this port)
+            if (lostAt && !firstAnswerAt && (ok || refused)) firstAnswerAt = nowMs();
         }
         if (!ok)
         {
@@ -918,8 +969,7 @@ void Client::worker(std::string host)
                                 .toStdString());
             }
             // try again soon: after the 3DS woke up, every second counts
-            for (int i = 0; i < 5 && !stopRequested; i++)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            knockPause(fast);
             continue;
         }
         int one = 1;
@@ -931,6 +981,12 @@ void Client::worker(std::string host)
             std::lock_guard<std::mutex> lock(reqMutex);
             std::lock_guard<std::mutex> slock(sockMutex);
             tcpSock = (intptr_t)ts;
+            connAbort = false;
+        }
+        if (stopRequested)
+        {
+            closeSockets();   // (Disconnect came between connect and now)
+            break;
         }
 
         // --- HELLO ---
@@ -971,8 +1027,7 @@ void Client::worker(std::string host)
             closeSockets();
             // (a port that takes the connection but does not answer: the next one, too)
             portIndex = (portIndex + 1) % LINK_TCP_PORTS;
-            for (int i = 0; i < 5 && !stopRequested; i++)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            knockPause(fast);
             continue;
         }
         LinkHelloResp hello;
@@ -1080,6 +1135,16 @@ void Client::worker(std::string host)
         if (NoteShown(Note::Connection))
             pushMessage(Tr("client.connected").arg(QString::fromUtf8(hello.name), QString::fromStdString(host)).toStdString());
         everConnected = true;
+        if (lostAt)
+        {
+            const int64_t now = nowMs();
+            log(strf("connected again after %.1f s, %d tries (the 3DS first answered %.1f s before; %s knocking)",
+                     (now - lostAt) / 1000.0, knockTries, firstAnswerAt ? (now - firstAnswerAt) / 1000.0 : 0.0,
+                     now < fastUntil ? "fast" : "slow"));
+            lostAt = 0;
+            firstAnswerAt = 0;
+            knockTries = 0;
+        }
         SetStatusText(Tr3DS("status.connected"));
         {
             LinkTuning t;
@@ -1126,12 +1191,18 @@ void Client::worker(std::string host)
                             std::this_thread::sleep_for(std::chrono::milliseconds(50));
                     };
                     for (const std::string& line : ActivitySync::Step(
-                             [this, &giveWay](uint16_t cmd, const std::vector<uint8_t>& in, uint16_t& st, std::vector<uint8_t>& out)
-                             { giveWay(); return Request(cmd, in.data(), (uint32_t)in.size(), st, &out); },
+                             [this, &giveWay, &inputRun](uint16_t cmd, const std::vector<uint8_t>& in, uint16_t& st, std::vector<uint8_t>& out)
+                             {
+                                 giveWay();
+                                 // the connection ends: no more requests (the exchange stops)
+                                 if (!inputRun || stopRequested) return false;
+                                 return Request(cmd, in.data(), (uint32_t)in.size(), st, &out);
+                             },
                              cfg))
                         log(line);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                for (int i = 0; i < 10 && inputRun && !stopRequested; i++)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         });
         while (!stopRequested)
@@ -1184,8 +1255,35 @@ void Client::worker(std::string host)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         inputRun = false;
+        // the connection is over in any case: a request still waiting for the 3DS (the play
+        // time exchange, up to 30 s) gives up at once - before the joins
+        connAbort = true;
+        {
+            std::lock_guard<std::mutex> lock(sockMutex);
+            intptr_t s = tcpSock.load();
+#ifdef _WIN32
+            if (s != -1) shutdown((sock_t)s, SD_BOTH);
+#else
+            if (s != -1) shutdown((sock_t)s, SHUT_RDWR);
+#endif
+        }
+        const auto joinStart = std::chrono::steady_clock::now();
         activityThread.join();
         inputThread.join();
+        const double joinS = std::chrono::duration<double>(std::chrono::steady_clock::now() - joinStart).count();
+        log(strf("connection over (%s%s), knocking again",
+                 lostByLid ? "the 3DS was closed" : stopRequested ? "disconnected here" : "lost",
+                 joinS > 1.0 ? strf(", its threads took %.1f s to end", joinS).c_str() : ""));
+        failedTries = 0;
+        if (!stopRequested)
+        {
+            // closed or lost: fast knocking for a while, timed from here
+            lostAt = nowMs();
+            fastUntil = lostAt + fastKnockMs;
+            firstAnswerAt = 0;
+            knockTries = 0;
+            fastStep = 0;
+        }
 
         haveVideoAddr = false;
         closeSockets();
