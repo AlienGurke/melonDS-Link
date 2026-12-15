@@ -815,11 +815,11 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                             if (!self) return;
                             if (!console.empty())
                             {
-                                QStringList ids = globalCfg.GetQString("Link.KnownConsoles").split(';', Qt::SkipEmptyParts);
+                                QStringList ids = self->globalCfg.GetQString("Link.KnownConsoles").split(';', Qt::SkipEmptyParts);
                                 if (!ids.contains(QString::fromStdString(console)))
                                 {
                                     ids << QString::fromStdString(console);
-                                    globalCfg.SetQString("Link.KnownConsoles", ids.join(';'));
+                                    self->globalCfg.SetQString("Link.KnownConsoles", ids.join(';'));
                                     Config::Save();
                                 }
                             }
