@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProgressDialog>
+#include <QSaveFile>
 
 extern QString emuDirectory;
 extern QString linkDirectory;
@@ -45,15 +46,12 @@ QString q(const std::string& s) { return QString::fromStdString(s); }
 
 bool writeWholeFile(const QString& path, const uint8_t* data, size_t len)
 {
-    // write next to the target first, then swap, so a crash never leaves half a file
-    QString tmp = path + ".tmp";
-    QFile f(tmp);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
-    bool ok = f.write((const char*)data, (qint64)len) == (qint64)len;
-    f.close();
-    if (!ok) { QFile::remove(tmp); return false; }
-    QFile::remove(path);
-    return QFile::rename(tmp, path);
+    // written next to the target and swapped in one step only when complete (QSaveFile): a
+    // crash or a failed swap leaves the old file as it was - never no file at all
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    if (f.write((const char*)data, (qint64)len) != (qint64)len) { f.cancelWriting(); return false; }
+    return f.commit();
 }
 
 std::string hashOf(const uint8_t* data, size_t len)
@@ -274,7 +272,7 @@ void Session::Log(const std::string& line)
 std::atomic<int> Session::backupKeep { 3 };
 std::atomic<int> Session::backupDays { 7 };
 
-void Session::WriteBackup(const std::string& gameName, const uint8_t* data, uint32_t len, int extra)
+bool Session::WriteBackup(const std::string& gameName, const uint8_t* data, uint32_t len, int extra)
 {
     QString dir = q(BackupDir(gameName));
     QDir().mkpath(dir);
@@ -287,7 +285,11 @@ void Session::WriteBackup(const std::string& gameName, const uint8_t* data, uint
         if (!QFile::exists(file)) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    writeWholeFile(file, data, len);
+    if (!writeWholeFile(file, data, len))
+    {
+        Log("Backup nicht geschrieben: " + file.toStdString());
+        return false;
+    }
 
     // newest first (the timestamp sorts): the newest `backupKeep` (+ `extra`) stay, and the
     // first backup of each of the last `backupDays` days with backups
@@ -318,6 +320,7 @@ void Session::WriteBackup(const std::string& gameName, const uint8_t* data, uint
     }
     for (int i = 0; i < files.size(); i++)
         if (!keep[i]) QFile::remove(dir + "/" + files[i]);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -604,7 +607,9 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
             std::lock_guard<std::mutex> lock(prepMutex);
             prepLabel = TrS("prep.uploadpc");
         }
-        if (haveRemote) WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size());
+        // the 3DS save is replaced: only with its backup safely on the PC
+        if (haveRemote && !WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size()))
+            return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
         WriteBackup(game, localData.data(), (uint32_t)localData.size());
         if (!uploadNow(remote, localData)) return TrS("prep.uploadfail");
         SetSyncedHash(game, hL);
@@ -612,7 +617,9 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
     }
 
     // the 3DS save counts
-    if (haveLocal && hL != hR) WriteBackup(game, localData.data(), (uint32_t)localData.size());
+    // the PC save is replaced or removed: only with its backup safely on the PC
+    if (haveLocal && hL != hR && !WriteBackup(game, localData.data(), (uint32_t)localData.size()))
+        return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
     if (haveRemote)
     {
         QDir().mkpath(QFileInfo(q(localSave)).absolutePath());
@@ -731,14 +738,16 @@ std::string Session::RestoreBackup(const std::string& romDir, const std::string&
     if (!waitForUploads(game, 30000)) return TrS("bak.savepending");
 
     std::vector<uint8_t> data;
-    if (!readWholeFile(q(backupPath), data) || data.empty()) return backupPath;
+    if (!readWholeFile(q(backupPath), data) || data.empty())
+        return Tr("bak.readfail").arg(q(backupPath)).toStdString();
 
     std::string remote = RemoteSavePath(romDir, romName);
     bool haveRemote = false;
     std::vector<uint8_t> current;
     if (!readRemote(remote, haveRemote, current)) return TrS("prep.savereadfail");
     // keep what is on the 3DS now (a new backup, so it is the newest one)
-    if (haveRemote) WriteBackup(game, current.data(), (uint32_t)current.size(), 1);
+    if (haveRemote && !WriteBackup(game, current.data(), (uint32_t)current.size(), 1))
+        return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
     if (!uploadNow(remote, data)) return TrS("prep.uploadfail");
 
     // the PC copy follows, so the next start sees both sides equal
@@ -752,7 +761,13 @@ std::string Session::RestoreBackup(const std::string& romDir, const std::string&
     if (QFile::exists(localSave) || QFile::exists(q(RomCacheDir() + "/" + romName)))
     {
         QDir().mkpath(q(dir));
-        writeWholeFile(localSave, data.data(), data.size());
+        if (!writeWholeFile(localSave, data.data(), data.size()))
+        {
+            // the 3DS has the backup now; the PC copy stays as it was - the next start
+            // sees the two differ and asks, instead of believing they are equal
+            Log("Backup auf dem 3DS, PC-Spielstand nicht geschrieben: " + localSave.toStdString());
+            return Tr("prep.savewritefail").arg(localSave).toStdString();
+        }
     }
     SetSyncedHash(game, hashOf(data.data(), data.size()));
     Log("Backup auf den 3DS übertragen: " + backupPath);

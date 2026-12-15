@@ -1186,6 +1186,7 @@ void Client::worker(std::string host)
                     cfg.pc_name = info.pcName;
                     cfg.send_to_3ds = info.send;
                     cfg.tag = "melonds";
+                    cfg.state_file = Session::BaseDir() + "/Sync/activity-uploads.txt";
                     cfg.busy = [] { return Activity::PlayingTid() != 0; };
                     // the events go first: the exchange makes many requests in a row, and
                     // asking for events only tries for the connection

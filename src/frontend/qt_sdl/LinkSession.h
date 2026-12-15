@@ -67,7 +67,8 @@ public:
     static bool Logging();
 
     // keep the newest `keep` backups of a game (also used by tests)
-    static void WriteBackup(const std::string& gameName, const uint8_t* data, uint32_t len, int extra = 0);
+    /// false: the backup could not be written (then nothing it should protect is replaced)
+    static bool WriteBackup(const std::string& gameName, const uint8_t* data, uint32_t len, int extra = 0);
     // kept: the newest `backupKeep` backups of a game, and the first backup of each of the
     // last `backupDays` days with backups (settings, like in Azahar-Link)
     static std::atomic<int> backupKeep;
