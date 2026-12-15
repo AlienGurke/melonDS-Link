@@ -43,8 +43,10 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}
-        restore-keys: vcpkg-${{ matrix.arch.name }}-windows-
+        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+        restore-keys: |
+          vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-
+          vcpkg-${{ matrix.arch.name }}-windows-
     - name: Set up vcpkg
       uses: lukka/run-vcpkg@v11
       with:
@@ -68,8 +70,10 @@ jobs:
       if: ${{ env.CRASH_OFFSETS != '' && matrix.arch.name == 'x86_64' }}
       shell: pwsh
       run: python tools/lookup_map.py build/release-windows-x86_64/melonDS.map $env:CRASH_OFFSETS.Split(' ')
+    # a new key every run: a cache can't be overwritten under the same key, so after the
+    # runner's compiler changed, the packages were built again in every run (35 min instead of 3)
     - name: Save vcpkg cache
       uses: actions/cache/save@v4
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}
+        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}

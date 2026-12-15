@@ -293,12 +293,13 @@ std::string Client::GetHost()
     return currentHost;
 }
 
-void Client::Connect(const std::string& host)
+void Client::Connect(const std::string& host, const std::vector<std::string>& others)
 {
     Disconnect();
     {
         std::lock_guard<std::mutex> lock(hostMutex);
         currentHost = host;
+        rotateHosts = others;
     }
     stopRequested = false;
     state = State::Connecting;
@@ -1055,6 +1056,31 @@ void Client::worker(std::string host)
                         }
                         pushMessage(Tr("client.found").arg(QString::fromStdString(host)).toStdString());
                         if (onHostFound) onHostFound(host);
+                    }
+                }
+            }
+            // the saved 3DS: while this one does not answer, the next of the list every 3 tries
+            // (before the first connection only - once connected, it stays with that 3DS)
+            if (!everConnected && failedTries > 0 && failedTries % 3 == 0)
+            {
+                std::vector<std::string> list;
+                {
+                    std::lock_guard<std::mutex> lock(hostMutex);
+                    list = rotateHosts;
+                }
+                if (list.size() > 1)
+                {
+                    auto it = std::find(list.begin(), list.end(), host);
+                    const std::string next = (it == list.end() || std::next(it) == list.end()) ? list.front() : *std::next(it);
+                    sockaddr_in addr = {};
+                    if (next != host && resolve(next, LINK_TCP_PORT, addr))
+                    {
+                        log("saved 3DS: " + host + " does not answer - trying " + next);
+                        host = next;
+                        tcpAddr = addr;
+                        portIndex = 0;
+                        std::lock_guard<std::mutex> lock(hostMutex);
+                        currentHost = host;
                     }
                 }
             }

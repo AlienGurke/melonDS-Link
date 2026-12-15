@@ -78,7 +78,9 @@ public:
     ~Client();
 
     // start connecting in the background (returns immediately)
-    void Connect(const std::string& host);
+    /// `others`: the saved 3DS - while `host` does not answer, the next one of them is tried
+    /// (every 3 tries)
+    void Connect(const std::string& host, const std::vector<std::string>& others = {});
     void Disconnect();
 
     State GetState() const { return state.load(); }
@@ -234,6 +236,7 @@ private:
     std::mutex hostMutex;
     std::string currentHost;
     std::vector<std::string> knownHosts;
+    std::vector<std::string> rotateHosts;   // the saved 3DS tried in turn (see Connect)
 
     std::mutex inputMutex;
     InputSnapshot lastInput;

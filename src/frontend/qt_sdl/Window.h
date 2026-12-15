@@ -277,8 +277,10 @@ public:
     QAction* actLinkAutoConnect = nullptr;
     QAction* actLinkPauseOnLid = nullptr;
     QAction* actLinkBlackout = nullptr;
+    std::vector<std::pair<QString, QString>> linkSaved3DS();
     std::vector<std::string> linkKnownHosts();
     void linkRememberHost(const QString& host);
+    void linkEditSaved3DS();
     QMenu* linkStatusMenu = nullptr;
     int linkStatusMode = 0;   // 0 off, 1 always, 2 always (moving), 3.. every 5/10/20/30/60 min
     QAction* actLinkStatusInfo = nullptr;

@@ -88,6 +88,10 @@
 #include "LinkLang.h"
 #include <QVBoxLayout>
 #include <QDialogButtonBox>
+#include <QHeaderView>
+#include <QTableWidget>
+#include <QLabel>
+#include <QPushButton>
 #include <QTextBrowser>
 #include "SaveManager.h"
 
@@ -773,6 +777,20 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 Config::Save();
             });
             {
+                // the saved 3DS: used (on start, in turn) or not, and the list
+                QAction* useSaved = connMenu->addAction("");
+                useSaved->setCheckable(true);
+                useSaved->setChecked(globalCfg.GetBool("Link.UseSaved3DS"));
+                linkTexts.push_back({useSaved, "menu.usesaved"});
+                connect(useSaved, &QAction::toggled, this, [this](bool on)
+                {
+                    globalCfg.SetBool("Link.UseSaved3DS", on);
+                    Config::Save();
+                    Link::Get().SetKnownHosts(linkKnownHosts());
+                });
+                QAction* editSaved = connMenu->addAction("");
+                linkTexts.push_back({editSaved, "menu.editsaved"});
+                connect(editSaved, &QAction::triggered, this, [this] { linkEditSaved3DS(); });
                 // finding the 3DS at a new address (off by default)
                 QAction* a = connMenu->addAction("");
                 a->setCheckable(true);
@@ -1257,17 +1275,23 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 }
                 Link::Session::SkipPadding = globalCfg.GetBool("Link.SkipPadding");
                 Link::Session::EmuActive = [this] { return emuThread->emuIsActive(); };
-                // connect right away with the last address (setting)
+                // connect right away (setting): the saved 3DS in turn if they are used, else the
+                // last address
                 if (globalCfg.GetBool("Link.AutoConnect"))
                 {
-                    QString host = globalCfg.GetQString("Link.Host");
-                    if (!host.isEmpty())
+                    std::vector<std::string> list;
+                    if (globalCfg.GetBool("Link.UseSaved3DS"))
+                        for (const auto& e : linkSaved3DS()) list.push_back(e.second.toStdString());
+                    if (list.empty() && !globalCfg.GetQString("Link.Host").isEmpty())
+                        list.push_back(globalCfg.GetQString("Link.Host").toStdString());
+                    if (!list.empty())
                     {
                         // (a time jump: asked once the window is there)
-                        QTimer::singleShot(0, this, [this, host]
+                        QTimer::singleShot(0, this, [this, list]
                         {
                             if (!linkJumpNeutralForConnect()) return;
-                            Link::Get().Connect(host.toStdString());
+                            Link::Get().Connect(list.front(), list);
+                            QString host = QString::fromStdString(list.front());
                             if (Link::NoteShown(Link::Note::Connection)) emuInstance->osdAddMessage(0, "%s", Link::Tr("connect.connecting").arg(host).toStdString().c_str());
                         });
                     }
@@ -2573,37 +2597,101 @@ void MainWindow::retranslateLink()
     else actLinkConnect->setText(Link::Tr("menu.connect"));
 }
 
-// the addresses connected to, newest first (at most 5; "Link.Hosts", separated by ';')
+// the saved 3DS ("Link.Saved3DS": "name|address" entries, separated by ';')
+std::vector<std::pair<QString, QString>> MainWindow::linkSaved3DS()
+{
+    std::vector<std::pair<QString, QString>> out;
+    for (const QString& e : globalCfg.GetQString("Link.Saved3DS").split(';', Qt::SkipEmptyParts))
+    {
+        const int bar = e.lastIndexOf('|');
+        const QString ip = (bar >= 0 ? e.mid(bar + 1) : e).trimmed();
+        if (!ip.isEmpty()) out.emplace_back(bar >= 0 ? e.left(bar) : QString(), ip);
+    }
+    return out;
+}
+
+// the addresses a 3DS found on the network may be: the last one and the saved ones (if used)
 std::vector<std::string> MainWindow::linkKnownHosts()
 {
     std::vector<std::string> out;
     const QString last = globalCfg.GetQString("Link.Host");
     if (!last.isEmpty()) out.push_back(last.toStdString());
-    for (const QString& h : globalCfg.GetQString("Link.Hosts").split(';', Qt::SkipEmptyParts))
-        if (std::find(out.begin(), out.end(), h.toStdString()) == out.end()) out.push_back(h.toStdString());
+    if (globalCfg.GetBool("Link.UseSaved3DS"))
+        for (const auto& e : linkSaved3DS())
+            if (std::find(out.begin(), out.end(), e.second.toStdString()) == out.end()) out.push_back(e.second.toStdString());
     return out;
 }
 
 void MainWindow::linkRememberHost(const QString& host)
 {
-    QStringList hosts;
-    hosts << host;
-    for (const std::string& h : linkKnownHosts())
-        if (QString::fromStdString(h) != host && hosts.size() < 5) hosts << QString::fromStdString(h);
-    globalCfg.SetQString("Link.Hosts", hosts.join(';'));
     globalCfg.SetQString("Link.Host", host);
+    Config::Save();
+    Link::Get().SetKnownHosts(linkKnownHosts());
+}
+
+// the list of saved 3DS: a name and an address each
+void MainWindow::linkEditSaved3DS()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(Link::Tr("saved.title"));
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* intro = new QLabel(Link::Tr("saved.intro"), &dlg);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+    auto* table = new QTableWidget(0, 2, &dlg);
+    table->setHorizontalHeaderLabels({Link::Tr("saved.name"), Link::Tr("saved.ip")});
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->verticalHeader()->setVisible(false);
+    for (const auto& e : linkSaved3DS())
+    {
+        const int r = table->rowCount();
+        table->insertRow(r);
+        table->setItem(r, 0, new QTableWidgetItem(e.first));
+        table->setItem(r, 1, new QTableWidgetItem(e.second));
+    }
+    layout->addWidget(table);
+    auto* rowButtons = new QDialogButtonBox(&dlg);
+    QPushButton* add = rowButtons->addButton(Link::Tr("saved.add"), QDialogButtonBox::ActionRole);
+    QPushButton* remove = rowButtons->addButton(Link::Tr("saved.remove"), QDialogButtonBox::ActionRole);
+    layout->addWidget(rowButtons);
+    auto* okCancel = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    layout->addWidget(okCancel);
+    connect(add, &QPushButton::clicked, &dlg, [table]
+    {
+        const int r = table->rowCount();
+        table->insertRow(r);
+        table->setItem(r, 0, new QTableWidgetItem(QString()));
+        table->setItem(r, 1, new QTableWidgetItem(QString()));
+        table->editItem(table->item(r, 0));
+    });
+    connect(remove, &QPushButton::clicked, &dlg, [table]
+    {
+        if (table->currentRow() >= 0) table->removeRow(table->currentRow());
+    });
+    connect(okCancel, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(okCancel, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    dlg.resize(460, 300);
+    if (dlg.exec() != QDialog::Accepted) return;
+    QStringList list;
+    for (int r = 0; r < table->rowCount(); r++)
+    {
+        QString name = table->item(r, 0) ? table->item(r, 0)->text().trimmed() : QString();
+        const QString ip = table->item(r, 1) ? table->item(r, 1)->text().trimmed() : QString();
+        name.remove('|');
+        name.remove(';');
+        if (!ip.isEmpty()) list << name + '|' + ip;
+    }
+    globalCfg.SetQString("Link.Saved3DS", list.join(';'));
     Config::Save();
     Link::Get().SetKnownHosts(linkKnownHosts());
 }
 
 void MainWindow::onLinkConnect()
 {
-    // the last addresses to pick from; a new one can be typed
-    QStringList items;
-    for (const std::string& h : linkKnownHosts()) items << QString::fromStdString(h);
+    QString last = globalCfg.GetQString("Link.Host");
     bool ok = false;
-    QString host = QInputDialog::getItem(this, "melonDS Link", Link::Tr("connect.prompt"),
-        items, 0, true, &ok).trimmed();
+    QString host = QInputDialog::getText(this, "melonDS Link", Link::Tr("connect.prompt"),
+        QLineEdit::Normal, last, &ok).trimmed();
     if (!ok || host.isEmpty()) return;
 
     linkRememberHost(host);
