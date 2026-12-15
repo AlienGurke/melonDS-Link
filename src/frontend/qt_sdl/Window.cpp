@@ -772,6 +772,26 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 globalCfg.SetBool("Link.AutoConnect", on);
                 Config::Save();
             });
+            {
+                // finding the 3DS at a new address (off by default)
+                QAction* a = connMenu->addAction("");
+                a->setCheckable(true);
+                a->setChecked(globalCfg.GetBool("Link.Find3DS"));
+                Link::Get().optionFind = a->isChecked();
+                linkTexts.push_back({a, "menu.find3ds"});
+                connect(a, &QAction::toggled, this, [this](bool on)
+                {
+                    Link::Get().optionFind = on;
+                    globalCfg.SetBool("Link.Find3DS", on);
+                    Config::Save();
+                });
+                Link::Get().SetKnownHosts(linkKnownHosts());
+                Link::Get().onHostFound = [this](const std::string& found)
+                {
+                    QMetaObject::invokeMethod(this, [this, found] { linkRememberHost(QString::fromStdString(found)); },
+                                              Qt::QueuedConnection);
+                };
+            }
             actLinkPauseOnLoss = connMenu->addAction("");
             actLinkPauseOnLoss->setCheckable(true);
             actLinkPauseOnLoss->setChecked(!globalCfg.GetBool("Link.NoPauseOnLoss"));
@@ -2553,16 +2573,40 @@ void MainWindow::retranslateLink()
     else actLinkConnect->setText(Link::Tr("menu.connect"));
 }
 
-void MainWindow::onLinkConnect()
+// the addresses connected to, newest first (at most 5; "Link.Hosts", separated by ';')
+std::vector<std::string> MainWindow::linkKnownHosts()
 {
-    QString last = globalCfg.GetQString("Link.Host");
-    bool ok = false;
-    QString host = QInputDialog::getText(this, "melonDS Link", Link::Tr("connect.prompt"),
-        QLineEdit::Normal, last, &ok).trimmed();
-    if (!ok || host.isEmpty()) return;
+    std::vector<std::string> out;
+    const QString last = globalCfg.GetQString("Link.Host");
+    if (!last.isEmpty()) out.push_back(last.toStdString());
+    for (const QString& h : globalCfg.GetQString("Link.Hosts").split(';', Qt::SkipEmptyParts))
+        if (std::find(out.begin(), out.end(), h.toStdString()) == out.end()) out.push_back(h.toStdString());
+    return out;
+}
 
+void MainWindow::linkRememberHost(const QString& host)
+{
+    QStringList hosts;
+    hosts << host;
+    for (const std::string& h : linkKnownHosts())
+        if (QString::fromStdString(h) != host && hosts.size() < 5) hosts << QString::fromStdString(h);
+    globalCfg.SetQString("Link.Hosts", hosts.join(';'));
     globalCfg.SetQString("Link.Host", host);
     Config::Save();
+    Link::Get().SetKnownHosts(linkKnownHosts());
+}
+
+void MainWindow::onLinkConnect()
+{
+    // the last addresses to pick from; a new one can be typed
+    QStringList items;
+    for (const std::string& h : linkKnownHosts()) items << QString::fromStdString(h);
+    bool ok = false;
+    QString host = QInputDialog::getItem(this, "melonDS Link", Link::Tr("connect.prompt"),
+        items, 0, true, &ok).trimmed();
+    if (!ok || host.isEmpty()) return;
+
+    linkRememberHost(host);
     if (!linkJumpNeutralForConnect()) return;
 
     Link::Get().Connect(host.toStdString());

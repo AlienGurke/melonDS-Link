@@ -34,6 +34,11 @@ jobs:
     steps:
     - name: Check out sources
       uses: actions/checkout@v6
+    - name: Protocol matches the 3DS app
+      shell: bash
+      run: |
+        curl -fsSL https://raw.githubusercontent.com/AlienGurke/3DS-Link/master/include/LinkProto.h -o "$RUNNER_TEMP/LinkProto.h"
+        diff -u --strip-trailing-cr "$RUNNER_TEMP/LinkProto.h" src/frontend/qt_sdl/LinkProto.h
     - name: Restore vcpkg cache
       uses: actions/cache/restore@v4
       with:

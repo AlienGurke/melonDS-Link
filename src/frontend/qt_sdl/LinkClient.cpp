@@ -865,6 +865,71 @@ static bool localAddressFor(const sockaddr_in& to, uint32_t& local)
     return ok && local != 0;
 }
 
+namespace
+{
+struct Found3DS { std::string ip, name, console; };
+
+// Asks the home network for 3DS Link apps: LINK_UDP_FIND as a broadcast to the input port
+// (to 255.255.255.255 and to the /24 network this PC sends from); every 3DS app answers.
+// (the same as in Azahar Link)
+std::vector<Found3DS> find3DS(int waitMs)
+{
+    std::vector<Found3DS> found;
+    sock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == (sock_t)-1) return found;
+    int yes = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char*)&yes, sizeof(yes));
+    sockaddr_in any = {};
+    any.sin_family = AF_INET;
+    bind(s, (sockaddr*)&any, sizeof(any));
+    const uint32_t nonce = (uint32_t)nowMs() ^ 0x5A17C0DEu;
+    const uint32_t msg[2] = { LINK_UDP_FIND, nonce };
+    std::vector<uint32_t> targets = { 0xFFFFFFFFu };
+    sockaddr_in probe = {};
+    probe.sin_family = AF_INET;
+    probe.sin_addr.s_addr = htonl(0x08080808u);   // only to learn this PC's own address
+    uint32_t local = 0;
+    if (localAddressFor(probe, local)) targets.push_back((local & 0xFFFFFF00u) | 0xFFu);
+    for (int round = 0; round < 2 && found.empty(); round++)
+    {
+        for (uint32_t t : targets)
+        {
+            sockaddr_in to = {};
+            to.sin_family = AF_INET;
+            to.sin_port = htons(LINK_UDP_PORT);
+            to.sin_addr.s_addr = htonl(t);
+            sendto(s, (const char*)msg, sizeof(msg), 0, (sockaddr*)&to, sizeof(to));
+        }
+        const int64_t until = nowMs() + waitMs / 2;
+        while (nowMs() < until)
+        {
+            fd_set rd;
+            FD_ZERO(&rd);
+            FD_SET(s, &rd);
+            timeval tv = { 0, 50000 };
+            if (select((int)s + 1, &rd, nullptr, nullptr, &tv) <= 0) continue;
+            LinkFindReply r = {};
+            sockaddr_in from = {};
+            socklen_t flen = sizeof(from);
+            int n = recvfrom(s, (char*)&r, sizeof(r), 0, (sockaddr*)&from, &flen);
+            if (n < (int)sizeof(r) || r.magic != LINK_UDP_HERE || r.nonce != nonce) continue;
+            const uint32_t a = ntohl(from.sin_addr.s_addr);
+            Found3DS f;
+            char ip[24];
+            snprintf(ip, sizeof(ip), "%u.%u.%u.%u", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255);
+            f.ip = ip;
+            f.name.assign(r.name, strnlen(r.name, sizeof(r.name)));
+            f.console.assign(r.console, strnlen(r.console, sizeof(r.console)));
+            bool dup = false;
+            for (const auto& x : found) dup = dup || x.ip == f.ip;
+            if (!dup) found.push_back(f);
+        }
+    }
+    closesock(s);
+    return found;
+}
+}
+
 void Client::worker(std::string host)
 {
     sockaddr_in tcpAddr = {}, udpAddr = {};
@@ -957,6 +1022,42 @@ void Client::worker(std::string host)
         {
             closesock(ts);
             portIndex = (portIndex + 1) % LINK_TCP_PORTS;
+            // the setting "look for the 3DS on the network": after a few tries, then about every
+            // half minute - the 3DS may have got another address from the router
+            if (optionFind && (failedTries == 3 || (failedTries > 3 && failedTries % 40 == 3)))
+            {
+                const auto found = find3DS(1000);
+                std::vector<std::string> known;
+                {
+                    std::lock_guard<std::mutex> lock(hostMutex);
+                    known = knownHosts;
+                }
+                const Found3DS* pick = nullptr;
+                for (const auto& f : found)
+                {
+                    log("find: " + f.ip + " (" + f.name + ", " + (f.console.empty() ? "-" : f.console) + ") answered");
+                    if (!pick && std::find(known.begin(), known.end(), f.ip) != known.end()) pick = &f;
+                }
+                if (!pick && found.size() == 1) pick = &found[0];   // the only 3DS on the network
+                if (found.empty()) log("find: no 3DS answered");
+                else if (!pick) log("find: several 3DS answered, none of them known here - none taken");
+                else if (pick->ip != host)
+                {
+                    sockaddr_in addr = {};
+                    if (resolve(pick->ip, LINK_TCP_PORT, addr))
+                    {
+                        log("find: the 3DS is at " + pick->ip + " now (was " + host + ")");
+                        host = pick->ip;
+                        tcpAddr = addr;
+                        {
+                            std::lock_guard<std::mutex> lock(hostMutex);
+                            currentHost = host;
+                        }
+                        pushMessage(Tr("client.found").arg(QString::fromStdString(host)).toStdString());
+                        if (onHostFound) onHostFound(host);
+                    }
+                }
+            }
             if (++failedTries == 6 && !everConnected)
             {
                 // no answer: a VPN on the PC or the 3DS in another WiFi - then this PC would

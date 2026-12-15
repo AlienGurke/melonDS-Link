@@ -102,6 +102,16 @@ public:
     std::atomic<bool> optionTile20 { false };   // 20 pictures a second for 30 fps games too
     std::atomic<int> wifiPrio { 0 };            // the picture's WiFi class: 0 video, 1 background, 2 normal
     std::atomic<bool> optionH264 { true };      // bottom screen as H.264 on a New 3DS
+    /// "Look for the 3DS on the network when it does not answer" (off by default)
+    std::atomic<bool> optionFind { false };
+    /// the 3DS was found at another address (called from the worker thread)
+    std::function<void(const std::string& host)> onHostFound;
+    /// addresses the user connected to before (newest first): a found 3DS among them wins
+    void SetKnownHosts(const std::vector<std::string>& hosts)
+    {
+        std::lock_guard<std::mutex> lock(hostMutex);
+        knownHosts = hosts;
+    }
     // this build can send H.264 (OpenH264 is in it)
     static bool H264Available() { return H264Encoder::Available(); }
     bool WantsVideo() const { return state.load() == State::Connected && videoWanted.load() && (!bottomOff.load() || WantsTop()) && !lidClosed.load() && !idle.load(); }
@@ -223,6 +233,7 @@ private:
 
     std::mutex hostMutex;
     std::string currentHost;
+    std::vector<std::string> knownHosts;
 
     std::mutex inputMutex;
     InputSnapshot lastInput;
