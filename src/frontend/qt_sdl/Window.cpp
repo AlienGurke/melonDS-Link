@@ -786,7 +786,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 {
                     globalCfg.SetBool("Link.UseSaved3DS", on);
                     Config::Save();
-                    Link::Get().SetKnownHosts(linkKnownHosts());
+                    Link::Get().SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
                 });
                 QAction* editSaved = connMenu->addAction("");
                 linkTexts.push_back({editSaved, "menu.editsaved"});
@@ -803,12 +803,30 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                     globalCfg.SetBool("Link.Find3DS", on);
                     Config::Save();
                 });
-                Link::Get().SetKnownHosts(linkKnownHosts());
-                Link::Get().onHostFound = [this](const std::string& found)
+                // (the first window of the first instance only: it lives as long as melonDS)
+                if (windowID == 0 && emuInstance->getInstanceID() == 0)
                 {
-                    QMetaObject::invokeMethod(this, [this, found] { linkRememberHost(QString::fromStdString(found)); },
-                                              Qt::QueuedConnection);
-                };
+                    Link::Get().SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
+                    QPointer<MainWindow> self(this);
+                    Link::Get().SetOnHostFound([self](const std::string& found, const std::string& console)
+                    {
+                        QMetaObject::invokeMethod(qApp, [self, found, console]
+                        {
+                            if (!self) return;
+                            if (!console.empty())
+                            {
+                                QStringList ids = globalCfg.GetQString("Link.KnownConsoles").split(';', Qt::SkipEmptyParts);
+                                if (!ids.contains(QString::fromStdString(console)))
+                                {
+                                    ids << QString::fromStdString(console);
+                                    globalCfg.SetQString("Link.KnownConsoles", ids.join(';'));
+                                    Config::Save();
+                                }
+                            }
+                            self->linkRememberHost(QString::fromStdString(found));
+                        }, Qt::QueuedConnection);
+                    });
+                }
             }
             actLinkPauseOnLoss = connMenu->addAction("");
             actLinkPauseOnLoss->setCheckable(true);
@@ -1282,6 +1300,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                     std::vector<std::string> list;
                     if (globalCfg.GetBool("Link.UseSaved3DS"))
                         for (const auto& e : linkSaved3DS()) list.push_back(e.second.toStdString());
+                    // the address that worked last first (if it is one of them)
+                    {
+                        const std::string last = globalCfg.GetQString("Link.Host").toStdString();
+                        auto it = std::find(list.begin(), list.end(), last);
+                        if (it != list.end()) std::rotate(list.begin(), it, std::next(it));
+                    }
                     if (list.empty() && !globalCfg.GetQString("Link.Host").isEmpty())
                         list.push_back(globalCfg.GetQString("Link.Host").toStdString());
                     if (!list.empty())
@@ -2622,11 +2646,20 @@ std::vector<std::string> MainWindow::linkKnownHosts()
     return out;
 }
 
+// the 3DS consoles found on the network before ("3ds-<id>"): only those are taken by the search
+std::vector<std::string> MainWindow::linkKnownConsoles()
+{
+    std::vector<std::string> out;
+    for (const QString& c : globalCfg.GetQString("Link.KnownConsoles").split(';', Qt::SkipEmptyParts))
+        out.push_back(c.toStdString());
+    return out;
+}
+
 void MainWindow::linkRememberHost(const QString& host)
 {
     globalCfg.SetQString("Link.Host", host);
     Config::Save();
-    Link::Get().SetKnownHosts(linkKnownHosts());
+    Link::Get().SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
 }
 
 // the list of saved 3DS: a name and an address each
@@ -2683,7 +2716,7 @@ void MainWindow::linkEditSaved3DS()
     }
     globalCfg.SetQString("Link.Saved3DS", list.join(';'));
     Config::Save();
-    Link::Get().SetKnownHosts(linkKnownHosts());
+    Link::Get().SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
 }
 
 void MainWindow::onLinkConnect()

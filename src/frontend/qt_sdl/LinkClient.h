@@ -106,13 +106,18 @@ public:
     std::atomic<bool> optionH264 { true };      // bottom screen as H.264 on a New 3DS
     /// "Look for the 3DS on the network when it does not answer" (off by default)
     std::atomic<bool> optionFind { false };
-    /// the 3DS was found at another address (called from the worker thread)
-    std::function<void(const std::string& host)> onHostFound;
-    /// addresses the user connected to before (newest first): a found 3DS among them wins
-    void SetKnownHosts(const std::vector<std::string>& hosts)
+    /// the 3DS was found at another address (called from the worker thread, with its console)
+    void SetOnHostFound(std::function<void(const std::string& host, const std::string& console)> f)
+    {
+        std::lock_guard<std::mutex> lock(hostMutex);
+        onHostFound = std::move(f);
+    }
+    /// addresses and consoles known here: a found 3DS among them wins
+    void SetKnownHosts(const std::vector<std::string>& hosts, const std::vector<std::string>& consoles)
     {
         std::lock_guard<std::mutex> lock(hostMutex);
         knownHosts = hosts;
+        knownConsoles = consoles;
     }
     // this build can send H.264 (OpenH264 is in it)
     static bool H264Available() { return H264Encoder::Available(); }
@@ -236,6 +241,8 @@ private:
     std::mutex hostMutex;
     std::string currentHost;
     std::vector<std::string> knownHosts;
+    std::vector<std::string> knownConsoles;   // "3ds-<id>" of the 3DS found before
+    std::function<void(const std::string&, const std::string&)> onHostFound;
     std::vector<std::string> rotateHosts;   // the saved 3DS tried in turn (see Connect)
 
     std::mutex inputMutex;

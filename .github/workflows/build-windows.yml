@@ -39,11 +39,18 @@ jobs:
       run: |
         curl -fsSL https://raw.githubusercontent.com/AlienGurke/3DS-Link/master/include/LinkProto.h -o "$RUNNER_TEMP/LinkProto.h"
         diff -u --strip-trailing-cr "$RUNNER_TEMP/LinkProto.h" src/frontend/qt_sdl/LinkProto.h
+    # the cache belongs to the runner image (its compiler): a new image builds the packages once
+    # and saves them under its own key; the same image takes them as they are (no new save)
+    - name: Runner image
+      id: image
+      shell: bash
+      run: echo "version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
     - name: Restore vcpkg cache
+      id: vcpkg-restore
       uses: actions/cache/restore@v4
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-${{ steps.image.outputs.version }}
         restore-keys: |
           vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-
           vcpkg-${{ matrix.arch.name }}-windows-
@@ -70,10 +77,11 @@ jobs:
       if: ${{ env.CRASH_OFFSETS != '' && matrix.arch.name == 'x86_64' }}
       shell: pwsh
       run: python tools/lookup_map.py build/release-windows-x86_64/melonDS.map $env:CRASH_OFFSETS.Split(' ')
-    # a new key every run: a cache can't be overwritten under the same key, so after the
-    # runner's compiler changed, the packages were built again in every run (35 min instead of 3)
+    # (before: one key for all images - after the compiler changed, the old cache was restored
+    # and could not be replaced, so the packages were built in every run: 35 min instead of 3)
     - name: Save vcpkg cache
+      if: steps.vcpkg-restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ github.workspace }}/vcpkg_cache
-        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+        key: vcpkg-${{ matrix.arch.name }}-windows-${{ hashFiles('vcpkg.json') }}-${{ steps.image.outputs.version }}

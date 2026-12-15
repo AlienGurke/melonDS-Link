@@ -279,6 +279,7 @@ public:
     QAction* actLinkBlackout = nullptr;
     std::vector<std::pair<QString, QString>> linkSaved3DS();
     std::vector<std::string> linkKnownHosts();
+    std::vector<std::string> linkKnownConsoles();
     void linkRememberHost(const QString& host);
     void linkEditSaved3DS();
     QMenu* linkStatusMenu = nullptr;

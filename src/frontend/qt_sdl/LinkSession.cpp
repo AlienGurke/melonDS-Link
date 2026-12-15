@@ -761,6 +761,12 @@ std::string Session::RestoreBackup(const std::string& romDir, const std::string&
     if (QFile::exists(localSave) || QFile::exists(q(RomCacheDir() + "/" + romName)))
     {
         QDir().mkpath(q(dir));
+        // the PC save it replaces: kept too (it may differ from what was on the 3DS)
+        std::vector<uint8_t> pcNow;
+        if (readWholeFile(localSave, pcNow) && !pcNow.empty() &&
+            hashOf(pcNow.data(), pcNow.size()) != hashOf(data.data(), data.size()) &&
+            !WriteBackup(game, pcNow.data(), (uint32_t)pcNow.size(), 1))
+            return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
         if (!writeWholeFile(localSave, data.data(), data.size()))
         {
             // the 3DS has the backup now; the PC copy stays as it was - the next start
@@ -1092,19 +1098,17 @@ void Session::uploader()
             upActiveGame = game;
         }
 
-        // the backup always works, even without a connection
-        if (!job.backedUp)
-        {
-            WriteBackup(game, job.data.data(), (uint32_t)job.data.size());
-            job.backedUp = true;
-        }
+        // the backup always works, even without a connection - and without it nothing goes to
+        // the 3DS (the 3DS's save is replaced; this one must be safe on the PC first)
+        if (!job.backedUp) job.backedUp = WriteBackup(game, job.data.data(), (uint32_t)job.data.size());
         if (!job.announced)
         {
             Link::Get().PostMessage(TrS("save.uploading"), Note::Save);
             Link::Get().SetStatusText(Link::Get().Tr3DS("save.uploading3ds"));
         }
         auto u0 = std::chrono::steady_clock::now();
-        bool ok = uploadNow(job.remote, job.data);
+        bool ok = job.backedUp && uploadNow(job.remote, job.data);
+        if (!job.backedUp) Log("Spielstand nicht auf den 3DS geschrieben: das Backup davor ging nicht (" + game + ")");
         {
             double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - u0).count();
             char line[200];

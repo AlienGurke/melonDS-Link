@@ -1024,24 +1024,36 @@ void Client::worker(std::string host)
             closesock(ts);
             portIndex = (portIndex + 1) % LINK_TCP_PORTS;
             // the setting "look for the 3DS on the network": after a few tries, then about every
-            // half minute - the 3DS may have got another address from the router
-            if (optionFind && (failedTries == 3 || (failedTries > 3 && failedTries % 40 == 3)))
+            // half minute - the 3DS may have got another address from the router (not while
+            // knocking fast after a loss: it comes back at its address)
+            bool foundNow = false;
+            if (optionFind && lostAt == 0 && !stopRequested &&
+                (failedTries == 3 || (failedTries > 3 && failedTries % 40 == 3)))
             {
                 const auto found = find3DS(1000);
-                std::vector<std::string> known;
+                std::vector<std::string> known, consoles;
                 {
                     std::lock_guard<std::mutex> lock(hostMutex);
                     known = knownHosts;
+                    consoles = knownConsoles;
                 }
+                // an address this PC knows, else a console found before; the very first time
+                // (none known yet) the only one answering - never a stranger's 3DS once the own
+                // one is known (as in Azahar Link)
                 const Found3DS* pick = nullptr;
                 for (const auto& f : found)
-                {
                     log("find: " + f.ip + " (" + f.name + ", " + (f.console.empty() ? "-" : f.console) + ") answered");
-                    if (!pick && std::find(known.begin(), known.end(), f.ip) != known.end()) pick = &f;
-                }
-                if (!pick && found.size() == 1) pick = &found[0];   // the only 3DS on the network
+                for (const auto& f : found)
+                    if (!pick && std::find(known.begin(), known.end(), f.ip) != known.end() &&
+                        (consoles.empty() || f.console.empty() ||
+                         std::find(consoles.begin(), consoles.end(), f.console) != consoles.end()))
+                        pick = &f;
+                for (const auto& f : found)
+                    if (!pick && !f.console.empty() && std::find(consoles.begin(), consoles.end(), f.console) != consoles.end())
+                        pick = &f;
+                if (!pick && consoles.empty() && found.size() == 1) pick = &found[0];
                 if (found.empty()) log("find: no 3DS answered");
-                else if (!pick) log("find: several 3DS answered, none of them known here - none taken");
+                else if (!pick) log("find: no 3DS this PC knows answered - none taken");
                 else if (pick->ip != host)
                 {
                     sockaddr_in addr = {};
@@ -1050,18 +1062,27 @@ void Client::worker(std::string host)
                         log("find: the 3DS is at " + pick->ip + " now (was " + host + ")");
                         host = pick->ip;
                         tcpAddr = addr;
+                        portIndex = 0;
+                        foundNow = true;
                         {
                             std::lock_guard<std::mutex> lock(hostMutex);
                             currentHost = host;
+                            if (!rotateHosts.empty() && std::find(rotateHosts.begin(), rotateHosts.end(), host) == rotateHosts.end())
+                                rotateHosts.insert(rotateHosts.begin(), host);
                         }
                         pushMessage(Tr("client.found").arg(QString::fromStdString(host)).toStdString());
-                        if (onHostFound) onHostFound(host);
+                        std::function<void(const std::string&, const std::string&)> cb;
+                        {
+                            std::lock_guard<std::mutex> lock(hostMutex);
+                            cb = onHostFound;
+                        }
+                        if (cb) cb(host, pick->console);
                     }
                 }
             }
             // the saved 3DS: while this one does not answer, the next of the list every 3 tries
-            // (before the first connection only - once connected, it stays with that 3DS)
-            if (!everConnected && failedTries > 0 && failedTries % 3 == 0)
+            // (before the first connection only); entries that are no address are passed over
+            if (!foundNow && !everConnected && failedTries > 0 && failedTries % 3 == 0)
             {
                 std::vector<std::string> list;
                 {
@@ -1071,16 +1092,21 @@ void Client::worker(std::string host)
                 if (list.size() > 1)
                 {
                     auto it = std::find(list.begin(), list.end(), host);
-                    const std::string next = (it == list.end() || std::next(it) == list.end()) ? list.front() : *std::next(it);
-                    sockaddr_in addr = {};
-                    if (next != host && resolve(next, LINK_TCP_PORT, addr))
+                    size_t idx = it == list.end() ? list.size() - 1 : (size_t)(it - list.begin());
+                    for (size_t step = 1; step < list.size(); step++)
                     {
-                        log("saved 3DS: " + host + " does not answer - trying " + next);
-                        host = next;
-                        tcpAddr = addr;
-                        portIndex = 0;
-                        std::lock_guard<std::mutex> lock(hostMutex);
-                        currentHost = host;
+                        const std::string& next = list[(idx + step) % list.size()];
+                        sockaddr_in addr = {};
+                        if (next != host && resolve(next, LINK_TCP_PORT, addr))
+                        {
+                            log("saved 3DS: " + host + " does not answer - trying " + next);
+                            host = next;
+                            tcpAddr = addr;
+                            portIndex = 0;
+                            std::lock_guard<std::mutex> lock(hostMutex);
+                            currentHost = host;
+                            break;
+                        }
                     }
                 }
             }
