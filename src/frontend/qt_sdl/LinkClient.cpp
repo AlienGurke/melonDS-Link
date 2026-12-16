@@ -873,7 +873,8 @@ struct Found3DS { std::string ip, name, console; };
 // Asks the home network for 3DS Link apps: LINK_UDP_FIND as a broadcast to the input port
 // (to 255.255.255.255 and to the /24 network this PC sends from); every 3DS app answers.
 // (the same as in Azahar Link)
-std::vector<Found3DS> find3DS(int waitMs)
+// onlyIp: asks just that address (which console is the connected 3DS)
+std::vector<Found3DS> find3DS(int waitMs, const std::string& onlyIp = std::string())
 {
     std::vector<Found3DS> found;
     sock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -885,12 +886,22 @@ std::vector<Found3DS> find3DS(int waitMs)
     bind(s, (sockaddr*)&any, sizeof(any));
     const uint32_t nonce = (uint32_t)nowMs() ^ 0x5A17C0DEu;
     const uint32_t msg[2] = { LINK_UDP_FIND, nonce };
-    std::vector<uint32_t> targets = { 0xFFFFFFFFu };
-    sockaddr_in probe = {};
-    probe.sin_family = AF_INET;
-    probe.sin_addr.s_addr = htonl(0x08080808u);   // only to learn this PC's own address
-    uint32_t local = 0;
-    if (localAddressFor(probe, local)) targets.push_back((local & 0xFFFFFF00u) | 0xFFu);
+    std::vector<uint32_t> targets;
+    if (!onlyIp.empty())
+    {
+        sockaddr_in one = {};
+        if (!resolve(onlyIp, LINK_UDP_PORT, one)) { closesock(s); return found; }
+        targets.push_back(ntohl(one.sin_addr.s_addr));
+    }
+    else
+    {
+        targets.push_back(0xFFFFFFFFu);
+        sockaddr_in probe = {};
+        probe.sin_family = AF_INET;
+        probe.sin_addr.s_addr = htonl(0x08080808u);   // only to learn this PC's own address
+        uint32_t local = 0;
+        if (localAddressFor(probe, local)) targets.push_back((local & 0xFFFFFF00u) | 0xFFu);
+    }
     for (int round = 0; round < 2 && found.empty(); round++)
     {
         for (uint32_t t : targets)
@@ -950,6 +961,7 @@ void Client::worker(std::string host)
     const int64_t fastKnockMs = 600000;   // 10 min: the lid may stay closed a while (a knock every ~0.65 s is cheap on the LAN)
     int64_t fastUntil = 0;      // knock fast until then (nowMs)
     int64_t lostAt = 0;         // the connection ended (0: not reconnecting after a loss)
+    bool consoleLearned = false;  // the connected 3DS was asked which console it is
     int64_t firstAnswerAt = 0;  // the 3DS first answered a knock after that (even "refused")
     int knockTries = 0;         // tries since then
     unsigned fastStep = 0;
@@ -1027,7 +1039,9 @@ void Client::worker(std::string host)
             // half minute - the 3DS may have got another address from the router (not while
             // knocking fast after a loss: it comes back at its address)
             bool foundNow = false;
-            if (optionFind && lostAt == 0 && !stopRequested &&
+            // (after a loss: only once the fast knocking is over - the 3DS may have come back
+            // with another address)
+            if (optionFind && (lostAt == 0 || nowMs() >= fastUntil) && !stopRequested &&
                 (failedTries == 3 || (failedTries > 3 && failedTries % 40 == 3)))
             {
                 const auto found = find3DS(1000);
@@ -1292,6 +1306,28 @@ void Client::worker(std::string host)
         if (NoteShown(Note::Connection))
             pushMessage(Tr("client.connected").arg(QString::fromUtf8(hello.name), QString::fromStdString(host)).toStdString());
         everConnected = true;
+        if (optionFind && !consoleLearned)
+        {
+            // which console this is (so the search later takes this 3DS again, also at another
+            // address - and never a stranger's): asked once per run, after the first connection
+            consoleLearned = true;
+            const auto me = find3DS(600, host);
+            if (!me.empty() && !me[0].console.empty())
+            {
+                std::function<void(const std::string&, const std::string&)> cb;
+                bool knownConsole;
+                {
+                    std::lock_guard<std::mutex> lock(hostMutex);
+                    knownConsole = std::find(knownConsoles.begin(), knownConsoles.end(), me[0].console) != knownConsoles.end();
+                    cb = onHostFound;
+                }
+                if (!knownConsole && cb)
+                {
+                    log("find: the connected 3DS is " + me[0].console);
+                    cb(host, me[0].console);
+                }
+            }
+        }
         if (lostAt)
         {
             const int64_t now = nowMs();

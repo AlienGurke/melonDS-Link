@@ -80,7 +80,7 @@ jobs:
     # (before: one key for all images - after the compiler changed, the old cache was restored
     # and could not be replaced, so the packages were built in every run: 35 min instead of 3)
     - name: Save vcpkg cache
-      if: steps.vcpkg-restore.outputs.cache-hit != 'true'
+      if: always() && steps.vcpkg-restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ github.workspace }}/vcpkg_cache
