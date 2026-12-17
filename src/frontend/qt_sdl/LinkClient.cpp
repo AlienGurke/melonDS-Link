@@ -564,7 +564,8 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
         goto broken;
     if (resp.status != LINK_OK)
     {
-        if (resp.len) { std::vector<uint8_t> junk(resp.len); recvAll(s, junk.data(), resp.len); }
+        if (resp.len > LINK_MAX_PAYLOAD) goto broken;   // (a garbled header)
+        if (resp.len) { std::vector<uint8_t> junk(resp.len); if (!recvAll(s, junk.data(), resp.len, 10000, &connAbort)) goto broken; }
         return 0;
     }
     if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &connAbort)) goto broken;
@@ -667,7 +668,8 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
         goto broken;
     if (resp.status != LINK_OK)
     {
-        if (resp.len) { std::vector<uint8_t> junk(resp.len); recvAll(s, junk.data(), resp.len); }
+        if (resp.len > LINK_MAX_PAYLOAD) goto broken;   // (a garbled header)
+        if (resp.len) { std::vector<uint8_t> junk(resp.len); if (!recvAll(s, junk.data(), resp.len, 10000, &connAbort)) goto broken; }
         return false;   // e.g. an older 3DS app that does not know the test
     }
     if (resp.len != sizeof(total) || !recvAll(s, &total, sizeof(total), 10000, &connAbort)) goto broken;

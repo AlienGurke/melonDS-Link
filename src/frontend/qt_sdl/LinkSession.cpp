@@ -1000,6 +1000,14 @@ void Session::SetActiveSave(const std::string& localPath)
         Link::Get().PostMessage(TrS("save.otherplace"));
 }
 
+void Session::ClearActiveSave()
+{
+    std::lock_guard<std::mutex> lock(activeMutex);
+    activeLocalSave.clear();
+    activeRemoteSave.clear();
+    activeGameName.clear();
+}
+
 // ---------------------------------------------------------------------------
 // saves back to the 3DS
 
@@ -1107,6 +1115,33 @@ void Session::uploader()
             Link::Get().SetStatusText(Link::Get().Tr3DS("save.uploading3ds"));
         }
         auto u0 = std::chrono::steady_clock::now();
+        // the 3DS must still have what was last synced: if its save changed meanwhile (played
+        // on the 3DS itself while this waited, e.g. after the WiFi dropped), it is not
+        // overwritten - its backup goes to the PC and this upload is dropped
+        bool conflict = false;
+        if (job.backedUp && Link::Get().GetState() == State::Connected)
+        {
+            bool haveRemote = false;
+            std::vector<uint8_t> remoteData;
+            if (readRemote(job.remote, haveRemote, remoteData) && haveRemote)
+            {
+                const std::string hR = hashOf(remoteData.data(), remoteData.size());
+                if (hR != SyncedHash(game) && hR != hashOf(job.data.data(), job.data.size()))
+                {
+                    conflict = true;
+                    WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size());
+                    Log("Spielstand nicht auf den 3DS geschrieben: dort hat er sich geändert (" + game + ") - beide im Backup");
+                    Link::Get().PostMessage(TrS("save.conflict"));
+                }
+            }
+        }
+        if (conflict)
+        {
+            std::lock_guard<std::mutex> lock(upMutex);
+            upActiveGame.clear();
+            upCv.notify_all();
+            continue;
+        }
         bool ok = job.backedUp && uploadNow(job.remote, job.data);
         if (!job.backedUp) Log("Spielstand nicht auf den 3DS geschrieben: das Backup davor ging nicht (" + game + ")");
         {

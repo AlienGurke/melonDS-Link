@@ -192,6 +192,8 @@ const Entry kTexts[] = {
     {"save.uploading", "3DS Link: writing the save to the 3DS...", "3DS Link: Spielstand wird auf den 3DS geschrieben..."},
     {"save.uploading3ds", "Writing save - don't switch off the 3DS", "Spielstand wird geschrieben – 3DS nicht ausschalten"},
     {"save.done", "3DS Link: save written to the 3DS", "3DS Link: Spielstand auf den 3DS geschrieben"},
+    {"save.conflict", "3DS Link: the save on the 3DS changed meanwhile - not overwritten (both are in the backups)",
+     "3DS Link: Der Spielstand auf dem 3DS hat sich inzwischen geändert – nicht überschrieben (beide im Backup)"},
     {"save.done3ds", "Save written %1", "Spielstand geschrieben %1"},
     {"save.retry", "3DS Link: the save could not reach the 3DS - will retry (the copy on the PC is safe)",
                    "3DS Link: Spielstand konnte nicht auf den 3DS – wird nachgeholt (die Kopie am PC ist sicher)"},

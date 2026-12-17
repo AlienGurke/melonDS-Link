@@ -1692,6 +1692,8 @@ void MainWindow::dropEvent(QDropEvent* event)
             QMessageBox::critical(this, "melonDS", errorstr);
             return;
         }
+        // not started from the 3DS: its saves do not go to the 3DS (that game's save on the 3DS stays as it is)
+        Link::Session::Get().ClearActiveSave();
 
         const QString barredFilename = file.join('|');
         recentFileList.removeAll(barredFilename);
@@ -1804,6 +1806,8 @@ bool MainWindow::preloadROMs(QStringList file, QStringList gbafile, bool boot)
                 QMessageBox::critical(this, "melonDS", errorstr);
                 return false;
             }
+            // not started from the 3DS: its saves do not go to the 3DS (that game's save on the 3DS stays as it is)
+            Link::Session::Get().ClearActiveSave();
         }
         else
         {
@@ -2029,6 +2033,8 @@ void MainWindow::onOpenFile()
         QMessageBox::critical(this, "melonDS", errorstr);
         return;
     }
+    // not started from the 3DS: its saves do not go to the 3DS (that game's save on the 3DS stays as it is)
+    Link::Session::Get().ClearActiveSave();
 
     QString filename = file.join('|');
     recentFileList.removeAll(filename);
@@ -2142,6 +2148,8 @@ void MainWindow::onClickRecentFile()
         QMessageBox::critical(this, "melonDS", errorstr);
         return;
     }
+    // not started from the 3DS: its saves do not go to the 3DS (that game's save on the 3DS stays as it is)
+    Link::Session::Get().ClearActiveSave();
 
     recentFileList.removeAll(filename);
     recentFileList.prepend(filename);

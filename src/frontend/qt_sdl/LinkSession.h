@@ -45,6 +45,8 @@ public:
 
     // after the UI booted the ROM: which local file melonDS saves into
     void SetActiveSave(const std::string& localPath);
+    // a game not started from the 3DS runs: none of its saves go to the 3DS
+    void ClearActiveSave();
 
     // called by SaveManager whenever it wrote a save file (any thread)
     void OnSaveWritten(const std::string& localPath, const uint8_t* data, uint32_t len);
