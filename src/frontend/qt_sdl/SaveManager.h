@@ -72,6 +72,7 @@ private:
     // a flush cycle is finished.
     melonDS::u32 PreviousFlushVersion;
     melonDS::u32 FlushVersion;
+    melonDS::u32 HookVersion = 0;   // (melonDS Link: the last one given to WriteHook)
 };
 
 #endif // SAVEMANAGER_H

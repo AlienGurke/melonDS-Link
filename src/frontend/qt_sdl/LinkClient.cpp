@@ -132,6 +132,10 @@ bool waitSockAbort(sock_t s, int dir, int timeoutMs, const std::atomic<bool>* ab
     return false;
 }
 
+// the last time anything went over the TCP connection (either way): with the last input packet
+// the sign of life of the 3DS, see the main loop
+std::atomic<int64_t> lastTcpMs { 0 };
+
 bool sendAll(sock_t s, const void* buf, size_t len, int timeoutMs = 5000, const std::atomic<bool>* abort = nullptr)
 {
     const char* p = static_cast<const char*>(buf);
@@ -203,6 +207,7 @@ bool recvAll(sock_t s, void* buf, size_t len, int timeoutMs = 10000, const std::
         if (!waitSockAbort(s, 0, timeoutMs, abort)) return false;
         int n = recv(s, p, (int)len, 0);
         if (n <= 0) return false;
+        lastTcpMs = nowMs();
         p += n;
         len -= n;
     }
@@ -577,6 +582,7 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
             if (!waitSockAbort(s, 0, 10000, &connAbort)) goto broken;
             size_t want = (size_t)std::min<uint64_t>(buf.size(), total - got);
             int n = recv(s, (char*)buf.data(), (int)want, 0);
+            if (n > 0) lastTcpMs = nowMs();
             if (n <= 0) goto broken;
             got += (uint64_t)n;
             wire += (uint64_t)n;
@@ -678,6 +684,7 @@ bool Client::SpeedTest(const LinkTuning& settings, double& bytesPerSec)
     {
         if (!waitSockAbort(s, 0, 10000, &connAbort)) goto broken;
         int n = recv(s, (char*)buf.data(), (int)std::min<uint64_t>(buf.size(), total - got), 0);
+        if (n > 0) lastTcpMs = nowMs();
         if (n <= 0) goto broken;
         got += (uint64_t)n;
     }
@@ -1401,9 +1408,19 @@ void Client::worker(std::string host)
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         });
+        const int64_t connectedMs = nowMs();
+        lastInputAt = connectedMs;
         while (!stopRequested)
         {
             int64_t t = nowMs();
+            // no sign of life for 3 s - no buttons (they come at least every 50 ms) and nothing on
+            // the connection: it is gone, also while a save or the play time is on its way (that
+            // one would wait up to 30 s for its answer). As in Azahar-Link
+            if (t - connectedMs > 3000 && t - lastInputAt.load() > 3000 && t - lastTcpMs.load() > 3000)
+            {
+                log("no sign of life from the 3DS for 3 s");
+                break;
+            }
             // asking for events is the keep-alive at the same time (no extra ping); never
             // waits for a busy connection (e.g. a save going to the 3DS)
             if (t - lastPing >= 250)
@@ -1554,6 +1571,12 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
             if (dlen[i] != (int)sizeof(pkt)) continue;
             memcpy(&pkt, dgrams[i].data(), sizeof(pkt));
             if (pkt.magic != LINK_MAGIC) continue;
+            lastInputAt = nowMs();
+            {
+                // one that comes late (after a newer one): none of its settings count either
+                std::lock_guard<std::mutex> lock(inputMutex);
+                if (lastInput.valid && (uint32_t)(pkt.id - lastPacketId) > 0x7FFFFFFFu) continue;
+            }
             // Azahar is the active emulator on the 3DS: no buttons, no picture, no echo -
             // only the state of the console
             const bool nowIdle = (pkt.flags & LINK_INPUT_IDLE) != 0;

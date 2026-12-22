@@ -849,7 +849,8 @@ void EmuThread::run()
             // every 0.5 s one goes out anyway (messages on the screen, a resized window)
             bool linkPresent = true;
             if (emuInstance->instanceID == 0 &&
-                (Link::Pacing::SkipDuplicates() || Link::Get().GetState() == Link::State::Connected))
+                (Link::Pacing::SkipDuplicates() ||
+                 (Link::Session::Logging() && Link::Get().GetState() == Link::State::Connected)))
             {
                 linkT = linkMs();
                 bool newTop = true, newBottom = true;

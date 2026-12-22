@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <QSaveFile>
 
 #include "SaveManager.h"
 #include "Platform.h"
@@ -58,7 +59,13 @@ SaveManager::~SaveManager()
     {
         Running = false;
         wait();
-        FlushSecondaryBuffer();
+        // (melonDS Link: the last chance - a file open elsewhere for a moment is tried again)
+        for (int i = 0; i < 10; i++)
+        {
+            FlushSecondaryBuffer();
+            if (!NeedsFlush()) break;
+            QThread::msleep(200);
+        }
     }
 
     SecondaryBuffer = nullptr;
@@ -181,13 +188,28 @@ void SaveManager::FlushSecondaryBuffer(u8* dst, u32 dstLength)
     }
     else
     {
-        FileHandle* f = Platform::OpenFile(Path, FileMode::Write);
-        if (f)
+        // melonDS Link: written to a new file that takes the place of the old one only when it is
+        // complete (a full disk or a crash never leaves half a save), and tried again if it did
+        // not work (e.g. the file is open in another program for a moment)
+        QSaveFile f(QString::fromStdString(Path));
+        f.setDirectWriteFallback(true);   // (a folder without the right to make files)
+        bool ok = f.open(QIODevice::WriteOnly) &&
+                  f.write((const char*)SecondaryBuffer.get(), SecondaryBufferLength) == (qint64)SecondaryBufferLength;
+        if (ok) ok = f.commit();
+        else f.cancelWriting();
+        Log(ok ? LogLevel::Info : LogLevel::Error, "SaveManager: %s %u bytes to %s\n", ok ? "Wrote" : "Could not write",
+            SecondaryBufferLength, Path.c_str());
+        // once per save, also when the file on the PC failed: the 3DS and the backup get it
+        if (WriteHook && HookVersion != FlushVersion)
         {
-            FileWrite(SecondaryBuffer.get(), SecondaryBufferLength, 1, f);
-            Log(LogLevel::Info, "SaveManager: Wrote %u bytes to %s\n", SecondaryBufferLength, Path.c_str());
-            CloseFile(f);
-            if (WriteHook) WriteHook(Path, SecondaryBuffer.get(), SecondaryBufferLength);
+            HookVersion = FlushVersion;
+            WriteHook(Path, SecondaryBuffer.get(), SecondaryBufferLength);
+        }
+        if (!ok)
+        {
+            TimeAtLastFlushRequest = time(nullptr);   // again in 2 seconds
+            SecondaryBufferLock->unlock();
+            return;
         }
     }
     PreviousFlushVersion = FlushVersion;

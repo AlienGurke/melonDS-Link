@@ -208,6 +208,7 @@ public:
     bool SetOptions(uint32_t opts);
     // the time jump of the DS clock in seconds (3DS Link > Clock; 0 = real time)
     std::atomic<int64_t> timeJump { 0 };
+    std::atomic<int64_t> lastInputAt { 0 };   // (ms) the last input packet of the 3DS
     int64_t TimeJump() const { return timeJump.load(); }
     // the user wants the game ended / is back in the game (3DS menu)
     bool TakeStopRequest() { return stopWanted.exchange(false); }

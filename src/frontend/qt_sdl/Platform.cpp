@@ -33,6 +33,7 @@
 #include <SDL_loadso.h>
 
 #include "Platform.h"
+#include "LinkClient.h"
 #include "Config.h"
 #include "EmuInstance.h"
 #include "main.h"
@@ -459,7 +460,8 @@ void WriteDateTime(int year, int month, int day, int hour, int minute, int secon
     QDateTime time = QDateTime(QDate(year, month, day), QTime(hour, minute, second));
     auto& cfg = inst->getLocalConfig();
 
-    cfg.SetInt64("RTC.Offset", hosttime.secsTo(time));
+    // (melonDS Link: without the time jump - it is added again when the clock is set)
+    cfg.SetInt64("RTC.Offset", hosttime.secsTo(time) - Link::Get().TimeJump());
     Config::Save();
 }
 
