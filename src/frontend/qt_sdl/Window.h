@@ -24,6 +24,7 @@
 #include "duckstation/gl/context.h"
 
 #include <functional>
+#include <QDateTime>
 #include <QWidget>
 #include <QWindow>
 #include <QMainWindow>
@@ -292,12 +293,13 @@ public:
     bool linkWindowBig();            // fullscreen or a big window (the status may show)
     bool linkStatusBigOnly = true;   // the status only in fullscreen or a big window
     // the clock (3DS Link > Clock): time jump in days, "remove the lock"
-    int linkJumpDays = 0;
+    int linkJumpHours = 0;
     int linkPenaltyStep = 0;         // 1 = step 1 done (the clock is behind)
     int linkPenaltyDays = 3;
-    void linkSetJump(int days);
+    void linkSetJump(int hours);
+    QDateTime linkGameTime();
     bool linkJumpNeutralForConnect();
-    QString linkJumpText(int days);
+    QString linkJumpText(int hours);
     void linkBuildClockMenu(QMenu* m);
     void linkSetPenaltyStep(int step);
     void linkDiscordTick();

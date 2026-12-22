@@ -30,6 +30,7 @@ bool dirty = false;             // to send with the next tick (settings and game
 
 bool running = false;
 QString title;
+QStringList coverList, iconList; // of the game that runs
 QStringList covers;             // not tried yet
 QString cover;                  // the one that exists
 bool coverRefused = false;      // Discord did not take a status with it
@@ -72,6 +73,14 @@ void stopAsking()
     asking.clear();
 }
 
+void newPicture()
+{
+    stopAsking();
+    covers = opts.icon ? iconList + coverList : coverList + iconList;
+    cover.clear();
+    coverRefused = false;
+}
+
 // Is there a cover? Discord would show a broken picture otherwise.
 void askNext()
 {
@@ -91,6 +100,7 @@ void askNext()
                            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
         reply->deleteLater();
         asking.clear();
+        Session::Log("discord: picture " + url.toStdString() + (there ? " taken" : " not there: " + reply->errorString().toStdString()));
         if (there)
         {
             cover = url;
@@ -156,8 +166,10 @@ const Options& GetOptions() { return opts; }
 
 void SetOptions(const Options& o)
 {
+    const bool otherPicture = running && o.icon != opts.icon;
     opts = o;
     if (!Available()) return;
+    if (otherPicture) newPicture();
     if (opts.on && !inited)
     {
         DiscordEventHandlers handlers{};
@@ -171,14 +183,13 @@ void SetOptions(const Options& o)
     askNext();
 }
 
-void GameStarted(const QString& name, const QStringList& pictures)
+void GameStarted(const QString& name, const QStringList& gameCovers, const QStringList& gameIcons)
 {
-    stopAsking();
     running = true;
     title = name.trimmed();
-    covers = pictures;
-    cover.clear();
-    coverRefused = false;
+    coverList = gameCovers;
+    iconList = gameIcons;
+    newPicture();
     since = QDateTime::currentSecsSinceEpoch();
     dirty = true;
     askNext();
@@ -190,6 +201,8 @@ void GameStopped()
     stopAsking();
     running = false;
     title.clear();
+    coverList.clear();
+    iconList.clear();
     covers.clear();
     cover.clear();
     since = QDateTime::currentSecsSinceEpoch();

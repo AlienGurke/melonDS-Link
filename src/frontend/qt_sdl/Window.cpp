@@ -718,11 +718,11 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             linkMenus.push_back({clockMenu, "menu.clock"});
             {
                 // the clock: time jump (like RTChanger), "remove the lock"
-                linkJumpDays = globalCfg.GetInt("Link.TimeJumpDays");
+                linkJumpHours = globalCfg.GetInt("Link.TimeJumpDays") * 24 + globalCfg.GetInt("Link.TimeJumpHours");
                 linkPenaltyStep = globalCfg.GetInt("Link.PenaltyStep");
                 int pd = globalCfg.GetInt("Link.PenaltyDays");
                 linkPenaltyDays = pd > 0 ? pd : 3;
-                Link::Get().timeJump = (int64_t)linkJumpDays * 86400;
+                Link::Get().timeJump = (int64_t)linkJumpHours * 3600;
                 clockMenu->addAction("");   // (filled when it opens)
                 connect(clockMenu, &QMenu::aboutToShow, this, [this, clockMenu] { linkBuildClockMenu(clockMenu); });
             }
@@ -1075,6 +1075,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 o.showGame = globalCfg.GetBool("Link.DiscordGame");
                 o.onlyGame = globalCfg.GetBool("Link.DiscordOnlyGame");
                 o.cover = globalCfg.GetBool("Link.DiscordCover");
+                o.icon = globalCfg.GetBool("Link.DiscordIcon");
                 o.hideIdle = globalCfg.GetBool("Link.DiscordHideIdle");
                 Link::Discord::SetOptions(o);
                 QMenu* discordMenu = menu->addMenu("");
@@ -1084,6 +1085,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                     {"discord.game", "Link.DiscordGame", &O::showGame},
                     {"discord.only", "Link.DiscordOnlyGame", &O::onlyGame},
                     {"discord.cover", "Link.DiscordCover", &O::cover},
+                    {"discord.icon", "Link.DiscordIcon", &O::icon},
                     {"discord.idle", "Link.DiscordHideIdle", &O::hideIdle},
                 };
                 for (const auto& d : kDiscord)
@@ -2538,26 +2540,38 @@ void MainWindow::onLANStartClient()
     LANStartClientDialog::openDlg(this);
 }
 
-// "+1 day", "-3 days"
-QString MainWindow::linkJumpText(int days)
+// "+1 day", "-3 days", "+5 hours", "+1 day 5 hours"
+QString MainWindow::linkJumpText(int hours)
 {
-    QString n = (days > 0 ? "+" : "") + QString::number(days);
-    return Link::Tr(std::abs(days) == 1 ? "clock.day" : "clock.days").arg(n);
+    const int days = std::abs(hours) / 24, rest = std::abs(hours) % 24;
+    QStringList parts;
+    if (days) parts << Link::Tr(days == 1 ? "clock.day" : "clock.days").arg(days);
+    if (rest) parts << Link::Tr(rest == 1 ? "clock.hour" : "clock.hours").arg(rest);
+    return (hours > 0 ? "+" : "-") + parts.join(' ');
+}
+
+// what the DS clock shows now (melonDS keeps an own offset of it too)
+QDateTime MainWindow::linkGameTime()
+{
+    return QDateTime::currentDateTime().addSecs(localCfg.GetInt64("RTC.Offset") + (qint64)linkJumpHours * 3600);
 }
 
 // the DS clock jumps: at once in the game that runs (like changing the raw RTC), noted for
 // the next start, shown on the 3DS
-void MainWindow::linkSetJump(int days)
+void MainWindow::linkSetJump(int hours)
 {
-    if (days == linkJumpDays) return;
-    qint64 delta = (qint64)(days - linkJumpDays) * 86400;
-    linkJumpDays = days;
-    globalCfg.SetInt("Link.TimeJumpDays", days);
+    hours = std::clamp(hours, -3650 * 24, 3650 * 24);
+    if (hours == linkJumpHours) return;
+    qint64 delta = (qint64)(hours - linkJumpHours) * 3600;
+    linkJumpHours = hours;
+    globalCfg.SetInt("Link.TimeJumpDays", hours / 24);
+    globalCfg.SetInt("Link.TimeJumpHours", hours % 24);
     Config::Save();
-    Link::Get().timeJump = (int64_t)days * 86400;
+    Link::Get().timeJump = (int64_t)hours * 3600;
     if (emuThread->emuIsActive()) emuThread->linkShiftClock(delta);
-    Link::Session::Log("clock: time jump " + std::to_string(days) + " days");
-    QString msg = days == 0 ? Link::Tr("clock.real") : Link::Tr("clock.now").arg(linkJumpText(days));
+    Link::Session::Log("clock: time jump " + std::to_string(hours) + " hours");
+    QString msg = hours == 0 ? Link::Tr("clock.real")
+                             : Link::Tr("clock.now").arg(linkJumpText(hours), linkGameTime().toString("dd.MM.yyyy HH:mm"));
     emuInstance->osdAddMessage(0, "%s", msg.toStdString().c_str());
 }
 
@@ -2571,8 +2585,8 @@ void MainWindow::linkSetPenaltyStep(int step)
 // connecting with a time jump: undo it first (the 3DS would get saves of another day)
 bool MainWindow::linkJumpNeutralForConnect()
 {
-    if (linkJumpDays == 0) return true;
-    if (QMessageBox::question(this, "melonDS Link", Link::Tr("clock.connect").arg(linkJumpText(linkJumpDays))) != QMessageBox::Yes)
+    if (linkJumpHours == 0) return true;
+    if (QMessageBox::question(this, "melonDS Link", Link::Tr("clock.connect").arg(linkJumpText(linkJumpHours))) != QMessageBox::Yes)
         return false;
     linkSetPenaltyStep(0);
     linkSetJump(0);
@@ -2582,19 +2596,27 @@ bool MainWindow::linkJumpNeutralForConnect()
 void MainWindow::linkBuildClockMenu(QMenu* m)
 {
     m->clear();
-    QAction* info = m->addAction(linkJumpDays == 0 ? Link::Tr("clock.none") : Link::Tr("clock.info").arg(linkJumpText(linkJumpDays)));
+    QAction* info = m->addAction(linkJumpHours == 0 ? Link::Tr("clock.none") : Link::Tr("clock.info").arg(linkJumpText(linkJumpHours)));
     info->setEnabled(false);
     m->addSeparator();
-    connect(m->addAction(Link::Tr("clock.fwd")), &QAction::triggered, this, [this] { linkSetJump(linkJumpDays + 1); });
-    connect(m->addAction(Link::Tr("clock.back")), &QAction::triggered, this, [this] { linkSetJump(linkJumpDays - 1); });
+    connect(m->addAction(Link::Tr("clock.fwd")), &QAction::triggered, this, [this] { linkSetJump(linkJumpHours + 24); });
+    connect(m->addAction(Link::Tr("clock.back")), &QAction::triggered, this, [this] { linkSetJump(linkJumpHours - 24); });
+    connect(m->addAction(Link::Tr("clock.fwdh")), &QAction::triggered, this, [this] { linkSetJump(linkJumpHours + 1); });
+    connect(m->addAction(Link::Tr("clock.backh")), &QAction::triggered, this, [this] { linkSetJump(linkJumpHours - 1); });
     connect(m->addAction(Link::Tr("clock.set")), &QAction::triggered, this, [this]
     {
         bool ok = false;
-        int d = QInputDialog::getInt(this, "melonDS Link", Link::Tr("clock.set.ask"), linkJumpDays, -3650, 3650, 1, &ok);
-        if (ok) linkSetJump(d);
+        int d = QInputDialog::getInt(this, "melonDS Link", Link::Tr("clock.set.ask"), linkJumpHours / 24, -3650, 3650, 1, &ok);
+        if (ok) linkSetJump(d * 24 + linkJumpHours % 24);
+    });
+    connect(m->addAction(Link::Tr("clock.sethour")), &QAction::triggered, this, [this]
+    {
+        bool ok = false;
+        int h = QInputDialog::getInt(this, "melonDS Link", Link::Tr("clock.sethour.ask"), linkGameTime().time().hour(), 0, 23, 1, &ok);
+        if (ok) linkSetJump(linkJumpHours + (h - linkGameTime().time().hour() + 24) % 24);
     });
     QAction* real = m->addAction(Link::Tr("clock.reset"));
-    real->setEnabled(linkJumpDays != 0);
+    real->setEnabled(linkJumpHours != 0);
     connect(real, &QAction::triggered, this, [this] { linkSetPenaltyStep(0); linkSetJump(0); });
     m->addSeparator();
     // "remove the lock" (the game's penalty after a jump back): N days behind the real time,
@@ -2607,7 +2629,7 @@ void MainWindow::linkBuildClockMenu(QMenu* m)
             if (QMessageBox::question(this, "melonDS Link", Link::Tr("clock.penalty1.ask").arg(linkPenaltyDays)) != QMessageBox::Yes)
                 return;
             linkSetPenaltyStep(1);
-            linkSetJump(-linkPenaltyDays);
+            linkSetJump(-linkPenaltyDays * 24);
         });
     }
     else
@@ -2684,9 +2706,9 @@ void MainWindow::retranslateLink()
     {
         bool show = st == Link::State::Connected && Link::Get().GetConsoleState().known;
         QString text = show ? linkStatusText() : QString();
-        if (linkJumpDays != 0)
+        if (linkJumpHours != 0)
         {
-            QString j = Link::Tr("clock.info").arg(linkJumpText(linkJumpDays));
+            QString j = Link::Tr("clock.info").arg(linkJumpText(linkJumpHours));
             text = text.isEmpty() ? j : text + " · " + j;
         }
         actLinkStatusInfo->setVisible(!text.isEmpty());
@@ -2836,7 +2858,7 @@ void MainWindow::linkDiscordTick()
     {
         wasActive = true;
         shown = game.number;
-        QStringList covers;
+        QStringList covers, icons;
         if (game.code.size() == 4)
         {
             QStringList regions;
@@ -2857,7 +2879,16 @@ void MainWindow::linkDiscordTick()
                 for (const char* kind : {"coverHQ/%1/%2.jpg", "coverM/%1/%2.jpg", "coverS/%1/%2.png"})
                     covers << "https://art.gametdb.com/ds/" + QString(kind).arg(r, QString::fromStdString(game.code));
         }
-        Link::Discord::GameStarted(QString::fromStdString(game.title), covers);
+        if (game.code.size() == 4)
+        {
+            // the icon from the ROM's banner, as the DS menu shows it (32 x 32): the collection has
+            // it for nearly every game, with the code of the American one (the icon is the same)
+            const QString base = QString::fromStdString(game.code.substr(0, 3));
+            for (const QString& c : {QString::fromStdString(game.code), base + "E"})
+                icons << "https://raw.githubusercontent.com/MobCat/DSDB/main/icon/" + c.left(2) + "/" + c + ".PNG";
+            icons.removeDuplicates();
+        }
+        Link::Discord::GameStarted(QString::fromStdString(game.title), covers, icons);
     }
     Link::Discord::Tick();
 }
@@ -2871,10 +2902,10 @@ void MainWindow::onLinkTick()
     {
         static bool wasActive = false;
         bool active = emuThread->emuIsActive();
-        if (wasActive && !active && linkJumpDays != 0 && st == Link::State::Connected)
+        if (wasActive && !active && linkJumpHours != 0 && st == Link::State::Connected)
             QTimer::singleShot(0, this, [this]
             {
-                QMessageBox::information(this, "melonDS Link", Link::Tr("clock.reminder").arg(linkJumpText(linkJumpDays)));
+                QMessageBox::information(this, "melonDS Link", Link::Tr("clock.reminder").arg(linkJumpText(linkJumpHours)));
             });
         wasActive = active;
     }
@@ -3021,9 +3052,9 @@ void MainWindow::onLinkTick()
         if (shownMode && !big) shownMode = 0;
         std::string lines = shownMode ? linkStatusLines() : std::string();
         // a time jump is on: always a line (fixed), so it is not forgotten
-        if (linkJumpDays != 0 && big && emuThread->emuIsActive())
+        if (linkJumpHours != 0 && big && emuThread->emuIsActive())
         {
-            std::string j = Link::Tr("clock.info").arg(linkJumpText(linkJumpDays)).toStdString();
+            std::string j = Link::Tr("clock.info").arg(linkJumpText(linkJumpHours)).toStdString();
             lines = lines.empty() ? j : j + "\n" + lines;
             if (!shownMode) shownMode = 1;
         }
@@ -3056,11 +3087,11 @@ void MainWindow::onLinkTick()
         static int optsSent = -1;
         static int jumpSent = 0;
         uint32_t opts = pauseOnLid ? 0 : LINK_OPT_KEEP_AWAKE;
-        if (st == Link::State::Connected && (conn != optsConn || (int)opts != optsSent || linkJumpDays != jumpSent))
+        if (st == Link::State::Connected && (conn != optsConn || (int)opts != optsSent || linkJumpHours != jumpSent))
         {
             optsConn = conn;
             optsSent = (int)opts;
-            jumpSent = linkJumpDays;
+            jumpSent = linkJumpHours;
             Link::Background([opts] { Link::Get().SetOptions(opts); });
         }
     }
