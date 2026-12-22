@@ -2550,9 +2550,17 @@ QString MainWindow::linkJumpText(int hours)
     return (hours > 0 ? "+" : "-") + parts.join(' ');
 }
 
-// what the DS clock shows now (melonDS keeps an own offset of it too)
+// what the DS clock shows now: that of the running game (it goes with the emulation - fast
+// forward, pauses), else what a game would start with (melonDS keeps an own offset of it too)
 QDateTime MainWindow::linkGameTime()
 {
+    if (emuThread->emuIsActive() && emuInstance->getNDS())
+    {
+        int y, mo, d, h, mi, s;
+        emuInstance->getNDS()->RTC.GetDateTime(y, mo, d, h, mi, s);
+        const QDateTime t(QDate(y, mo, d), QTime(h, mi, s));
+        if (t.isValid()) return t;
+    }
     return QDateTime::currentDateTime().addSecs(localCfg.GetInt64("RTC.Offset") + (qint64)linkJumpHours * 3600);
 }
 
@@ -2596,6 +2604,7 @@ bool MainWindow::linkJumpNeutralForConnect()
 void MainWindow::linkBuildClockMenu(QMenu* m)
 {
     m->clear();
+    linkJumpHours = (int)(Link::Get().TimeJump() / 3600);   // (set in another window meanwhile)
     QAction* info = m->addAction(linkJumpHours == 0 ? Link::Tr("clock.none") : Link::Tr("clock.info").arg(linkJumpText(linkJumpHours)));
     info->setEnabled(false);
     m->addSeparator();
@@ -2607,7 +2616,7 @@ void MainWindow::linkBuildClockMenu(QMenu* m)
     {
         bool ok = false;
         int d = QInputDialog::getInt(this, "melonDS Link", Link::Tr("clock.set.ask"), linkJumpHours / 24, -3650, 3650, 1, &ok);
-        if (ok) linkSetJump(d * 24 + linkJumpHours % 24);
+        if (ok) linkSetJump(d * 24);
     });
     connect(m->addAction(Link::Tr("clock.sethour")), &QAction::triggered, this, [this]
     {
