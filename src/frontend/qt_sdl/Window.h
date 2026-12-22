@@ -300,6 +300,7 @@ public:
     QString linkJumpText(int days);
     void linkBuildClockMenu(QMenu* m);
     void linkSetPenaltyStep(int step);
+    void linkDiscordTick();
     bool linkStatusBattery = true, linkStatusWifi = true;
     QMenu* linkNotesMenu = nullptr;
     std::string linkRunningGame();

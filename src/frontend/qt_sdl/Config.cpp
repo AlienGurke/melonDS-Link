@@ -114,6 +114,10 @@ DefaultList<bool> DefaultBools =
     {"DSi.DSP.HLE", true},
     {"Instance*.RTC.SyncToHost", true},
     {"Link.H264", true},
+    {"Link.FullscreenNoVrr", true},    // melonDS Link: full screen without G-Sync / FreeSync
+    {"Link.DiscordGame", true},        // melonDS Link: the Discord status (itself off by default)
+    {"Link.DiscordOnlyGame", true},
+    {"Link.DiscordCover", true},
     {"Link.Log", true},    // melonDS Link: write the log (Debug menu)   // melonDS Link: bottom screen as H.264 on a New 3DS
 };
 

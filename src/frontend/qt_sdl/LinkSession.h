@@ -64,6 +64,10 @@ public:
 
     // append a line to melonDS-Link/Debug/link-log.txt (with date and time)
     static void Log(const std::string& line);
+    /// where the saves of the games are (melonDS's setting; "" = next to the ROMs)
+    void SetSaveDir(const std::string& dir);
+    /// a game picked on the 3DS is being prepared (its window is open)
+    bool Busy() const { return preparing; }
     // the log can be switched off (Debug menu); on by default
     static void SetLogging(bool on);
     static bool Logging();
@@ -143,7 +147,7 @@ private:
     void syncOnPc();
     std::string syncSave(const std::string& remote, const std::string& localSave, const std::string& game);
     static bool readRemote(const std::string& path, bool& exists, std::vector<uint8_t>& data);
-    int askOn3ds(const std::string& text);   // 0 = A, 1 = B, -1 failed, -2 cancelled
+    int askOn3ds(const std::string& text, int noAnswer);   // 0 = A, 1 = B, -1 failed, -2 cancelled
     std::string lastSaveDir;   // (activeMutex)
     std::mutex bakMutex;
     uint32_t bakToken = 0;
@@ -182,6 +186,7 @@ private:
         bool announced = false;   // "writing the save" / "will try again" already said
         int64_t lastTry = 0;      // ms (steady clock) of the last failed try
     };
+    std::mutex sendMutex;   // (uploadNow)
     std::mutex upMutex;
     std::condition_variable upCv;
     std::map<std::string, PendingUpload> upQueue;   // by game name (upMutex)

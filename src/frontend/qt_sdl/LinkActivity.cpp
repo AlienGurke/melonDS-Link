@@ -1,5 +1,12 @@
 // melonDS Link: play time on this PC - see LinkActivity.h
 
+#include <mutex>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -18,6 +25,7 @@
 #include "NDS_Header.h"
 #include "LinkActivity.h"
 #include "LinkClient.h"
+#include "LinkLang.h"
 #include "LinkActivitySync.h"
 
 namespace Link::Activity
@@ -37,7 +45,27 @@ constexpr u32 kEntrySize = 32;   // version 1 had 24 (no console id): such a fil
 constexpr u16 kFlagWith3ds = 1;  // played with the 3DS (connected the whole session)
 constexpr u16 kFlagClosed = 2;
 
-using Clock = std::chrono::steady_clock;
+// Time while the PC is awake: std::chrono::steady_clock goes on in standby on Windows, so a night
+// with the laptop closed and a game open counted as play time
+struct AwakeClock
+{
+    using duration = std::chrono::nanoseconds;
+    using rep = duration::rep;
+    using period = duration::period;
+    using time_point = std::chrono::time_point<AwakeClock>;
+    static constexpr bool is_steady = true;
+    static time_point now()
+    {
+#ifdef _WIN32
+        ULONGLONG t = 0;   // (100 ns)
+        QueryUnbiasedInterruptTime(&t);
+        return time_point(std::chrono::duration_cast<duration>(std::chrono::duration<long long, std::ratio<1, 10000000>>((long long)t)));
+#else
+        return time_point(std::chrono::duration_cast<duration>(std::chrono::steady_clock::now().time_since_epoch()));
+#endif
+    }
+};
+using Clock = AwakeClock;
 
 std::atomic<bool> enabled{true};
 std::atomic<bool> sendOn{true};
@@ -78,7 +106,9 @@ QString RootDir()
 // (shared with Azahar-Link)
 QString PcId()
 {
+    static std::mutex idLock;
     static QString id;
+    std::lock_guard<std::mutex> l(idLock);   // (asked for by several threads)
     if (!id.isEmpty()) return id;
     QFile f(RootDir() + "/pc-id.txt");
     if (f.open(QIODevice::ReadOnly | QIODevice::Text))
@@ -409,6 +439,53 @@ std::string OpenDashboard()
 }
 
 uint64_t PlayingTid() { return playing.load(); }
+
+namespace
+{
+std::mutex gameLock;
+Game game;
+
+// the title on the DS menu: "Pokémon\nGoldene Edition\nHeartGold\nNintendo" - all but the last
+// line (the publisher)
+QString BannerTitle(const char16_t* text)
+{
+    QString t = QString::fromUtf16(text, 128);
+    const int end = t.indexOf(QChar(0));
+    if (end >= 0) t.truncate(end);
+    QStringList lines;
+    for (const QString& l : t.split('\n'))
+        if (!l.trimmed().isEmpty()) lines << l.trimmed();
+    if (lines.size() > 1) lines.removeLast();
+    return lines.join(' ');
+}
+
+void NoteGame(const melonDS::NDSCart::CartCommon* cart)
+{
+    Game g;
+    if (cart)
+    {
+        const auto& h = cart->GetHeader();
+        for (const char c : h.GameCode)
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) g.code += c;
+        if (const melonDS::NDSBanner* b = cart->Banner())
+        {
+            QString t = Link::Language() == "de" ? BannerTitle(b->GermanTitle) : QString();
+            if (t.isEmpty()) t = BannerTitle(b->EnglishTitle);
+            g.title = t.toStdString();
+        }
+        if (g.title.empty()) g.title = QString::fromLatin1(h.GameTitle, strnlen(h.GameTitle, 12)).trimmed().toStdString();
+    }
+    std::lock_guard<std::mutex> l(gameLock);
+    g.number = game.number + 1;
+    game = g;
+}
+}
+
+Game CurrentGame()
+{
+    std::lock_guard<std::mutex> l(gameLock);
+    return game;
+}
 void Set3dsLogs(uint64_t titleId, int v) { logs3ds = v; logsTid = titleId; }
 
 void Frame(const melonDS::NDSCart::CartCommon* cart, bool isRunning)
@@ -425,6 +502,7 @@ void Frame(const melonDS::NDSCart::CartCommon* cart, bool isRunning)
                              (u32)(u8)h.GameCode[2] << 8 | (u32)(u8)h.GameCode[3];
             if (code) playingCartTid = 0x0004800400000000ULL | code;
         }
+        NoteGame(cart);
     }
     playing = isRunning ? playingCartTid : 0;
     if (!enabled)

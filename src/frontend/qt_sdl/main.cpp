@@ -54,6 +54,7 @@
 #include "main.h"
 #include "LinkClient.h"
 #include "LinkSession.h"
+#include "LinkDiscord.h"
 #include "version.h"
 
 #include "Config.h"
@@ -215,7 +216,13 @@ static bool copyTreeChecked(const QString& from, const QString& to)
 static void linkMoveFromExeFolder(const QString& oldDir, const QString& newDir)
 {
     linkDirectory = newDir + "/melonDS-Link";
-    if (QFile::exists(newDir + "/melonDS.toml")) return;   // moved already (or a fresh start)
+    if (QFile::exists(newDir + "/melonDS.toml"))
+    {
+        // moved already (or a fresh start) - or the settings moved and the folder could not:
+        // then the old folder stays in use, every time
+        if (!QDir(linkDirectory).exists() && QDir(oldDir + "/melonDS-Link").exists()) linkDirectory = oldDir + "/melonDS-Link";
+        return;
+    }
 
     // settings and small state files
     static const char* kFiles[] = {"melonDS.toml", "melonDS.ini", "rtc.bin", "wfcsettings.bin"};
@@ -542,6 +549,7 @@ int main(int argc, char** argv)
     // melonDS Link (after the emulators: their last save is written then): a save on its way
     // gets its moment, then the connection ends (what waits for the 3DS gives up at once) and
     // the work in the background finishes - before Qt and the link's objects go away under it
+    Link::Discord::Shutdown();
     Link::Session::Get().Shutdown();
     Link::Get().Disconnect();
     if (!Link::WaitBackground(5000)) Link::Session::Log("exit: background work still running");

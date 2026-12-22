@@ -31,6 +31,10 @@ void Frame(const melonDS::NDSCart::CartCommon* cart, bool running);
 // the session ends (melonDS closes)
 void End();
 
+// the game in the slot, for the Discord status (number: another one each time it changes)
+struct Game { std::string title, code; uint32_t number = 0; };
+Game CurrentGame();
+
 // The game running now (0 = none / paused): told to the 3DS (LINK_CMD_PLAYING).
 uint64_t PlayingTid();
 // The 3DS's answer: 1 = it notes the game in its own Activity Log (played with the 3DS is the

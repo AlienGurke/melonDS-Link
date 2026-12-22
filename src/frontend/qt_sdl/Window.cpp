@@ -83,6 +83,8 @@
 #include <QPointer>
 #include "LinkSession.h"
 #include "LinkActivity.h"
+#include "LinkDiscord.h"
+#include "LinkFullscreen.h"
 #include "LinkPacing.h"
 #include "LinkRomDialog.h"
 #include "LinkLang.h"
@@ -921,6 +923,23 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                     }
                 });
             }
+#ifdef _WIN32
+            {
+                QAction* act = pcMenu->addAction("");
+                act->setCheckable(true);
+                act->setChecked(globalCfg.GetBool("Link.FullscreenNoVrr"));
+                linkTexts.push_back({act, "menu.novrr"});
+                connect(act, &QAction::toggled, this, [this](bool on)
+                {
+                    globalCfg.SetBool("Link.FullscreenNoVrr", on);
+                    Config::Save();
+                    if (!isFullScreen()) return;
+                    // at once
+                    if (on) Link::Fullscreen::KeepComposed(this);
+                    else Link::Fullscreen::Leave(this);
+                });
+            }
+#endif
             // the picture on the PC: frames that did not change are not shown again
             {
                 Link::Pacing::SetSkipDuplicates(globalCfg.GetBool("Link.SkipDuplicates"));
@@ -1038,6 +1057,54 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             linkStatusBattery = !globalCfg.GetBool("Link.StatusNoBattery");
             linkStatusWifi = !globalCfg.GetBool("Link.StatusNoWifi");
             linkStatusBigOnly = !globalCfg.GetBool("Link.StatusSmallToo");
+
+            // the Discord status (the same settings as in Azahar-Link)
+            {
+                // (the entry "melonDS-Link" at Discord; its picture is this program's icon)
+                static bool init = false;
+                if (!init)
+                {
+                    init = true;
+                    Link::Discord::Init("1584939105337479180",
+                                        "https://raw.githubusercontent.com/AlienGurke/melonDS-Link/master/res/icon/melon_256x256.png",
+                                        "melonDS-Link");
+                }
+                using O = Link::Discord::Options;
+                O o;
+                o.on = globalCfg.GetBool("Link.Discord");
+                o.showGame = globalCfg.GetBool("Link.DiscordGame");
+                o.onlyGame = globalCfg.GetBool("Link.DiscordOnlyGame");
+                o.cover = globalCfg.GetBool("Link.DiscordCover");
+                o.hideIdle = globalCfg.GetBool("Link.DiscordHideIdle");
+                Link::Discord::SetOptions(o);
+                QMenu* discordMenu = menu->addMenu("");
+                linkMenus.push_back({discordMenu, "menu.discord"});
+                static const struct { const char* key; const char* cfg; bool O::*field; } kDiscord[] = {
+                    {"discord.on", "Link.Discord", &O::on},
+                    {"discord.game", "Link.DiscordGame", &O::showGame},
+                    {"discord.only", "Link.DiscordOnlyGame", &O::onlyGame},
+                    {"discord.cover", "Link.DiscordCover", &O::cover},
+                    {"discord.idle", "Link.DiscordHideIdle", &O::hideIdle},
+                };
+                for (const auto& d : kDiscord)
+                {
+                    QAction* a = discordMenu->addAction("");
+                    a->setCheckable(true);
+                    a->setChecked(o.*(d.field));
+                    linkTexts.push_back({a, d.key});
+                    if (d.field == &O::on) discordMenu->addSeparator();
+                    const auto field = d.field;
+                    const char* cfg = d.cfg;
+                    connect(a, &QAction::toggled, this, [this, field, cfg](bool on)
+                    {
+                        O now = Link::Discord::GetOptions();
+                        now.*field = on;
+                        Link::Discord::SetOptions(now);
+                        globalCfg.SetBool(cfg, on);
+                        Config::Save();
+                    });
+                }
+            }
 
             // which messages melonDS shows (all by default; errors always)
             static const struct { Link::Note note; const char* cfg; const char* key; } kNotes[] = {
@@ -2750,9 +2817,53 @@ std::string MainWindow::linkRunningGame()
     return game;
 }
 
+// the game that runs, for the Discord status: its title from the ROM, its cover from GameTDB by
+// the game code (in the language of the region, else English or American)
+void MainWindow::linkDiscordTick()
+{
+    static uint32_t shown = 0;
+    static bool wasActive = false;
+    const bool active = emuThread->emuIsActive();
+    const auto game = Link::Activity::CurrentGame();
+    if (!active || game.code.empty())
+    {
+        if (wasActive) Link::Discord::GameStopped();
+        wasActive = false;
+    }
+    else if (!wasActive || game.number != shown)
+    {
+        wasActive = true;
+        shown = game.number;
+        QStringList covers;
+        if (game.code.size() == 4)
+        {
+            QStringList regions;
+            switch (game.code[3])
+            {
+            case 'E': case 'T': regions << "US"; break;
+            case 'J': regions << "JA"; break;
+            case 'K': regions << "KO"; break;
+            case 'D': regions << "DE"; break;
+            case 'F': regions << "FR"; break;
+            case 'I': regions << "IT"; break;
+            case 'S': regions << "ES"; break;
+            case 'H': regions << "NL"; break;
+            }
+            for (const char* r : {"EN", "US"})
+                if (!regions.contains(r)) regions << r;
+            for (const QString& r : regions)
+                for (const char* kind : {"coverHQ/%1/%2.jpg", "coverM/%1/%2.jpg", "coverS/%1/%2.png"})
+                    covers << "https://art.gametdb.com/ds/" + QString(kind).arg(r, QString::fromStdString(game.code));
+        }
+        Link::Discord::GameStarted(QString::fromStdString(game.title), covers);
+    }
+    Link::Discord::Tick();
+}
+
 void MainWindow::onLinkTick()
 {
     auto st = Link::Get().GetState();
+    linkDiscordTick();
 
     // the game ended with a time jump on: before playing on the 3DS, undo it / remove the lock
     {
@@ -2802,7 +2913,8 @@ void MainWindow::onLinkTick()
     }
     lastState = st;
 
-    if (st == Link::State::Disconnected) return;
+    // (a game being fetched when the connection ended: its window still has to go)
+    if (st == Link::State::Disconnected && !Link::Session::Get().Busy()) return;
 
     // continue when the player is back in the game on the 3DS
     if (Link::Get().TakeResumeRequest() && linkPausedByLoss)
@@ -2819,10 +2931,17 @@ void MainWindow::onLinkTick()
     {
         linkPausedByLoss = false;
         emuThread->emuStop(true);
+        // its last save now, not in 2 seconds: it goes to the 3DS before anything else does
+        if (emuInstance->ndsSave)
+        {
+            emuInstance->ndsSave->CheckFlush();
+            emuInstance->ndsSave->FlushSecondaryBuffer();
+        }
         if (Link::NoteShown(Link::Note::Pause)) emuInstance->osdAddMessage(0, "%s", Link::TrS("stop.done").c_str());
     }
 
     // save backups from the 3DS menu
+    Link::Session::Get().SetSaveDir(localCfg.GetString("SaveFilePath"));
     {
         std::string rom;
         int index;
@@ -2836,6 +2955,12 @@ void MainWindow::onLinkTick()
             {
                 linkPausedByLoss = false;
                 emuThread->emuStop(true);
+                // its last save now, not in 2 seconds: it goes to the 3DS before anything else does
+                if (emuInstance->ndsSave)
+                {
+                    emuInstance->ndsSave->CheckFlush();
+                    emuInstance->ndsSave->FlushSecondaryBuffer();
+                }
             }
             Link::Session::Get().RestoreFrom3ds(rom, index, token);
         }
@@ -3410,11 +3535,13 @@ void MainWindow::toggleFullscreen()
     {
         maximizedBeforeFullscreen = isMaximized();
         showFullScreen();
+        if (globalCfg.GetBool("Link.FullscreenNoVrr")) Link::Fullscreen::KeepComposed(this);
         if (hasMenu)
             menuBar()->setFixedHeight(0); // Don't use hide() as menubar actions stop working
     }
     else
     {
+        Link::Fullscreen::Leave(this);
         // back to how the window was before (maximized or normal)
         if (maximizedBeforeFullscreen) showMaximized();
         else showNormal();

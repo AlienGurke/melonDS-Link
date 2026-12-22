@@ -39,6 +39,8 @@ set(SOURCES_QT_SDL
     LinkLang.cpp
     LinkActivity.cpp
     LinkActivitySync.cpp
+    LinkDiscord.cpp
+    LinkFullscreen.cpp
     lz4/lz4.c
     EmuThread.cpp
     CheatImportDialog.cpp
@@ -135,6 +137,34 @@ if (NOT MSVC)
     target_compile_options(link_soundtouch PRIVATE -O3 -w)
 endif()
 target_link_libraries(melonDS PRIVATE link_soundtouch)
+
+# melonDS Link: discord-rpc (MIT, discord-rpc/LICENSE; mGBA's copy) - the game in the Discord status
+set(LINK_DISCORD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/discord-rpc)
+set(LINK_DISCORD_SOURCES ${LINK_DISCORD_DIR}/src/discord_rpc.cpp ${LINK_DISCORD_DIR}/src/rpc_connection.cpp
+    ${LINK_DISCORD_DIR}/src/serialization.cpp)
+if (WIN32)
+    list(APPEND LINK_DISCORD_SOURCES ${LINK_DISCORD_DIR}/src/connection_win.cpp ${LINK_DISCORD_DIR}/src/discord_register_win.cpp)
+elseif (APPLE)
+    list(APPEND LINK_DISCORD_SOURCES ${LINK_DISCORD_DIR}/src/connection_unix.cpp ${LINK_DISCORD_DIR}/src/discord_register_osx.m)
+else()
+    list(APPEND LINK_DISCORD_SOURCES ${LINK_DISCORD_DIR}/src/connection_unix.cpp ${LINK_DISCORD_DIR}/src/discord_register_linux.cpp)
+endif()
+add_library(link_discord STATIC ${LINK_DISCORD_SOURCES})
+target_include_directories(link_discord PUBLIC ${LINK_DISCORD_DIR}/include)
+set_target_properties(link_discord PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+if (WIN32)
+    target_compile_definitions(link_discord PRIVATE DISCORD_WINDOWS)
+    target_link_libraries(link_discord PRIVATE psapi advapi32)
+elseif (APPLE)
+    target_compile_definitions(link_discord PRIVATE DISCORD_OSX)
+    target_link_libraries(link_discord PRIVATE "-framework AppKit")
+else()
+    target_compile_definitions(link_discord PRIVATE DISCORD_LINUX)
+endif()
+if (NOT MSVC)
+    target_compile_options(link_discord PRIVATE -w)
+endif()
+target_link_libraries(melonDS PRIVATE link_discord)
 
 add_subdirectory("../../net"
     ${CMAKE_BINARY_DIR}/net)
