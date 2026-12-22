@@ -26,6 +26,7 @@
 #include <string>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #include <SDL2/SDL.h>
 
@@ -351,6 +352,33 @@ static void linkCaptureCollect(bool wait)
 // melonDS Link: hand the DS screens (256x192 each; the top one only while the 3DS shows it)
 // to the 3DS sender. Software renderer: RAM framebuffers. OpenGL renderer: scale both layers
 // of the output texture down to 256x192 on the GPU and read them back.
+static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame);
+
+// melonDS Link: whether this frame goes to the 3DS, and the number its picture carries - the 3DS
+// spaces the pictures by it (1 = a 60th of a second). Fast forward: about 60 a second, always the
+// same number of frames apart (before, at most one every 8 ms: at double speed they came 1 or 2
+// frames apart in turn), and one step for each, or the 3DS would show them at normal speed
+static bool linkFastForward = false;
+static bool linkPickFrame(uint64_t frame, bool fast, uint64_t& number)
+{
+    static auto lastTime = std::chrono::steady_clock::time_point();
+    static double perFrame = 0;     // us, smoothed; 0: just begun
+    static uint64_t last = 0, offset = 0;
+    const auto now = std::chrono::steady_clock::now();
+    const double d = std::chrono::duration<double, std::micro>(now - lastTime).count();
+    lastTime = now;
+    if (!fast || d > 200000) perFrame = 0;
+    else perFrame = perFrame > 0 ? perFrame * 0.95 + d * 0.05 : 8333;
+    if (fast && perFrame > 0)
+    {
+        const uint64_t step = (uint64_t)std::clamp(std::lround(16667.0 / perFrame), 1L, 30L);
+        if (frame % step != 0) return false;
+    }
+    if (fast) offset = last + 1 - frame;
+    last = number = frame + offset;
+    return true;
+}
+
 static void linkCaptureBottomScreen(melonDS::NDS* nds, uint64_t emuFrame)
 {
     void* top = nullptr;
@@ -831,16 +859,13 @@ void EmuThread::run()
                 linkScreenshot(emuInstance->nds, shotMode);
 
             // melonDS Link: send the bottom screen to the 3DS - every frame (the sender picks
-            // the steady rate by when they were made); fast forward: at most ~120 a second
+            // the steady rate by when they were made); fast forward: every 2nd, 3rd ... frame,
+            // about 60 a second, always the same step apart (as in mGBA-Link)
             if (emuInstance->instanceID == 0 && Link::Get().WantsVideo())
             {
-                static auto lastLinkFrame = std::chrono::steady_clock::time_point();
-                auto now = std::chrono::steady_clock::now();
-                if (now - lastLinkFrame >= std::chrono::microseconds(8000))
-                {
-                    lastLinkFrame = now;
-                    linkCaptureBottomScreen(emuInstance->nds, linkEmuFrame);
-                }
+                uint64_t number = 0;
+                if (linkPickFrame(linkEmuFrame, linkFastForward, number))
+                    linkCaptureBottomScreen(emuInstance->nds, number);
             }
             linkTimes.capture = linkMs() - linkT;
 
@@ -916,6 +941,8 @@ void EmuThread::run()
             fastforward = enablefastforward;
             slowmo = enableslowmo;
             emuInstance->updateFastForwardMute(fastforward);
+            if (emuInstance->instanceID == 0)
+                linkFastForward = fastforward || (!slowmo && !emuInstance->doLimitFPS && !emuInstance->doAudioSync);
 
             if (slowmo) emuInstance->curFPS = emuInstance->slowmoFPS;
             else if (fastforward) emuInstance->curFPS = emuInstance->fastForwardFPS;
