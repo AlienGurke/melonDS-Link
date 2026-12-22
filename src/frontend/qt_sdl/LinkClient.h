@@ -249,6 +249,8 @@ private:
     std::mutex inputMutex;
     InputSnapshot lastInput;
     uint32_t lastPacketId = 0;
+    bool lastPacketIdle = false;                // (of the packets for a waiting emulator)
+    std::atomic<bool> slowRequest{false};       // waiting for the answer to a request that may take long
     int64_t lastPacketTime = 0;
 
     std::mutex msgMutex;

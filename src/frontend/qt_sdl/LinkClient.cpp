@@ -457,7 +457,10 @@ bool Client::requestLocked(uint16_t cmd, const void* payload, uint32_t len,
         // so reconnecting can start right away
         const bool quick = cmd == LINK_CMD_POLLEVENT || cmd == LINK_CMD_PING || cmd == LINK_CMD_HELLO ||
                            cmd == LINK_CMD_STATUSTEXT || cmd == LINK_CMD_OPTIONS || cmd == LINK_CMD_SESSION;
-        if (!recvAll(s, &r, sizeof(r), quick ? 4000 : 30000, &connAbort)) goto fail;
+        slowRequest = !quick;
+        const bool answered = recvAll(s, &r, sizeof(r), quick ? 4000 : 30000, &connAbort);
+        slowRequest = false;
+        if (!answered) goto fail;
         if (r.magic != LINK_MAGIC || r.seq != h.seq || r.cmd != (cmd | LINK_RESP) ||
             r.len > LINK_MAX_PAYLOAD)
             goto fail;
@@ -1416,9 +1419,12 @@ void Client::worker(std::string host)
             // no sign of life for 3 s - no buttons (they come at least every 50 ms) and nothing on
             // the connection: it is gone, also while a save or the play time is on its way (that
             // one would wait up to 30 s for its answer). As in Azahar-Link
-            if (t - connectedMs > 3000 && t - lastInputAt.load() > 3000 && t - lastTcpMs.load() > 3000)
+            // (20 s while it works on a longer request: another emulator may be copying a game, and
+            // the 3DS sends nothing else meanwhile)
+            const int64_t silent = slowRequest ? 20000 : 3000;
+            if (t - connectedMs > silent && t - lastInputAt.load() > silent && t - lastTcpMs.load() > silent)
             {
-                log("no sign of life from the 3DS for 3 s");
+                log("no sign of life from the 3DS for " + std::to_string(silent / 1000) + " s");
                 break;
             }
             // asking for events is the keep-alive at the same time (no extra ping); never
@@ -1575,7 +1581,9 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
             {
                 // one that comes late (after a newer one): none of its settings count either
                 std::lock_guard<std::mutex> lock(inputMutex);
-                if (lastInput.valid && (uint32_t)(pkt.id - lastPacketId) > 0x7FFFFFFFu) continue;
+                // (active and waiting emulators get packets with numbers of their own)
+                if (lastInput.valid && lastPacketIdle == ((pkt.flags & LINK_INPUT_IDLE) != 0) &&
+                    (uint32_t)(pkt.id - lastPacketId) > 0x7FFFFFFFu) continue;
             }
             // Azahar is the active emulator on the 3DS: no buttons, no picture, no echo -
             // only the state of the console
@@ -1607,9 +1615,8 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
             }
             {
                 std::lock_guard<std::mutex> lock(inputMutex);
-                // drop reordered packets (with wrap-around)
-                if (lastInput.valid && (uint32_t)(pkt.id - lastPacketId) > 0x7FFFFFFFu) continue;
                 lastPacketId = pkt.id;
+                lastPacketIdle = nowIdle;
                 lastPacketTime = nowMs();
                 lastInput.valid = true;
                 lastInput.keys = pkt.keys;

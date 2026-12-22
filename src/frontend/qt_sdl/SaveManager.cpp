@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <QFile>
 #include <QSaveFile>
 
 #include "SaveManager.h"
@@ -65,6 +66,21 @@ SaveManager::~SaveManager()
             FlushSecondaryBuffer();
             if (!NeedsFlush()) break;
             QThread::msleep(200);
+        }
+        if (NeedsFlush() && SecondaryBuffer)
+        {
+            // still held by a program that lets others write but not replace it: written in place
+            // (the old one next to it first)
+            const QString path = QString::fromStdString(Path);
+            QFile::remove(path + ".bak");
+            QFile::copy(path, path + ".bak");
+            QFile f(path);
+            const bool ok = f.open(QIODevice::ReadWrite) &&
+                            f.write((const char*)SecondaryBuffer.get(), SecondaryBufferLength) == (qint64)SecondaryBufferLength &&
+                            f.resize(SecondaryBufferLength) && f.flush();
+            f.close();
+            if (ok) QFile::remove(path + ".bak");
+            Log(ok ? LogLevel::Info : LogLevel::Error, "SaveManager: %s %s in place\n", ok ? "wrote" : "could not write", Path.c_str());
         }
     }
 
