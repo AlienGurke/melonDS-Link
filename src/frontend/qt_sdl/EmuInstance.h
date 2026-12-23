@@ -335,7 +335,7 @@ private:
     std::vector<int16_t> audioStretchIn;
     bool audioMutedByWindowFocus;
     SDL_cond* audioSyncCond;
-    bool audioCardStopped = false;   // (audioSyncLock) the sound card takes nothing
+    std::atomic<bool> audioCardStopped{false};   // (written under audioSyncLock) the sound card takes nothing
     SDL_mutex* audioSyncLock;
 
     int mpAudioMode;

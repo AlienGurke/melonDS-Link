@@ -972,7 +972,8 @@ void EmuThread::run()
             if (frametimeStep < 0.001) frametimeStep = 0.001;
 
             linkT = linkMs();
-            if (emuInstance->doLimitFPS)
+            // (synced to a sound card that has stopped: nothing else keeps the speed)
+            if (emuInstance->doLimitFPS || (emuInstance->doAudioSync && emuInstance->audioCardStopped))
             {
                 double curtime = SDL_GetPerformanceCounter() * perfCountsSec;
 
