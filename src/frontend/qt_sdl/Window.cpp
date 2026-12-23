@@ -1042,6 +1042,15 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                     globalCfg.SetBool("Link.StatusNoWifi", !on);
                     Config::Save();
                 });
+                QAction* ff = linkStatusMenu->addAction(Link::Tr("status.ff"));
+                ff->setCheckable(true);
+                ff->setChecked(linkStatusFf);
+                connect(ff, &QAction::toggled, this, [this](bool on)
+                {
+                    linkStatusFf = on;
+                    globalCfg.SetBool("Link.StatusFastForward", on);
+                    Config::Save();
+                });
                 // in a small window it would cover the game: only when the window is big
                 linkStatusMenu->addSeparator();
                 QAction* big = linkStatusMenu->addAction(Link::Tr("status.bigonly"));
@@ -1055,6 +1064,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 });
             });
             linkStatusBattery = !globalCfg.GetBool("Link.StatusNoBattery");
+            linkStatusFf = globalCfg.GetBool("Link.StatusFastForward");
             linkStatusWifi = !globalCfg.GetBool("Link.StatusNoWifi");
             linkStatusBigOnly = !globalCfg.GetBool("Link.StatusSmallToo");
 
@@ -3080,17 +3090,18 @@ void MainWindow::onLinkTick()
             lines = lines.empty() ? j : j + "\n" + lines;
             if (!shownMode) shownMode = 1;
         }
-        // fast forward from the 3DS: always a line - switched on by a double tap it is easily
-        // forgotten (and its sound may be off)
+        // fast forward from the 3DS (setting): below the others, so they keep their place
+        int extra = 0;
         const auto linkIn = Link::Get().GetInput();
-        if (st == Link::State::Connected && linkIn.valid && !(linkIn.flags & LINK_INPUT_IDLE) && emuThread->emuIsRunning() &&
+        if (linkStatusFf && big && st == Link::State::Connected && linkIn.valid && !(linkIn.flags & LINK_INPUT_IDLE) && emuThread->emuIsRunning() &&
             ((linkIn.keys & LINK_KEY_ZR) || (linkIn.flags & LINK_INPUT_FASTFWD)))
         {
             const std::string ff = Link::TrS(Link::Get().ffMute ? "status.ffmute" : "status.ff");
-            lines = lines.empty() ? ff : ff + "\n" + lines;
+            extra = lines.empty() ? 0 : 1;
+            lines = lines.empty() ? ff : lines + "\n" + ff;
             if (!shownMode) shownMode = 1;
         }
-        panel->osdSetStatus(lines.c_str(), lines.empty() ? 0 : shownMode);
+        panel->osdSetStatus(lines.c_str(), lines.empty() ? 0 : shownMode, extra);
 
         // closed: pause (setting) - the 3DS reports it before it goes to sleep
         bool pauseOnLid = !actLinkPauseOnLid || actLinkPauseOnLid->isChecked();

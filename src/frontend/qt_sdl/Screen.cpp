@@ -728,12 +728,13 @@ void ScreenPanel::osdAddMessage(unsigned int color, const char* text)
     osdMutex.unlock();
 }
 
-void ScreenPanel::osdSetStatus(const char* text, int mode)
+void ScreenPanel::osdSetStatus(const char* text, int mode, int extra)
 {
     osdMutex.lock();
-    if (mode != statusMode || statusText != text)
+    if (mode != statusMode || extra != statusExtra || statusText != text)
     {
         statusMode = mode;
+        statusExtra = extra;
         statusText = text;
         statusDirty = true;
     }
@@ -751,7 +752,7 @@ QPoint ScreenPanel::statusPos(int areaWidth, int areaHeight, int line)
         // it sweeps the whole area evenly - also completely away from the top
         // right spot, which is only covered a small part of the time.
         int total = 0;
-        for (int i = 0; i < statusLines; i++) total += statusItems[i].bitmap.height();
+        for (int i = 0; i < statusLines - statusExtraShown; i++) total += statusItems[i].bitmap.height();
         int rangeY = std::min(total * 6, areaHeight / 3 - total);
         if (rangeY < 0) rangeY = 0;
         const int rangeX = 60;
@@ -787,12 +788,13 @@ void ScreenPanel::osdUpdate()
     if (statusDirty)
     {
         statusDirty = false;
+        statusExtraShown = statusExtra;
         for (int i = 0; i < statusLines; i++) osdDeleteItem(&statusItems[i]);
         statusLines = 0;
         if (statusMode != 0 && !statusText.empty())
         {
             size_t start = 0;
-            while (statusLines < 3 && start <= statusText.size())
+            while (statusLines < 4 && start <= statusText.size())
             {
                 size_t nl = statusText.find('\n', start);
                 std::string line = statusText.substr(start, nl == std::string::npos ? std::string::npos : nl - start);

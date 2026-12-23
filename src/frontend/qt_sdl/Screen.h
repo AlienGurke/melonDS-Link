@@ -75,7 +75,8 @@ public:
     // melonDS Link: up to two lines in the top right corner (UTF-8, '\n' between).
     // mode 0 = hidden, 1 = fixed, 2 = drifting slowly and dimmer (kind to OLED screens),
     // 3 = like 2, slowly sweeping a bigger area below the corner (OLED, safest)
-    void osdSetStatus(const char* text, int mode);
+    // extra: how many lines at the end come and go (the others keep their place)
+    void osdSetStatus(const char* text, int mode, int extra = 0);
     // melonDS Link: everything black (nothing lit on an OLED), e.g. while the 3DS is closed
     void setBlackout(bool on) { blackout = on; }
     std::atomic<bool> blackout { false };
@@ -132,9 +133,10 @@ protected:
     unsigned int osdID;
     std::deque<OSDItem> osdItems;
 
-    OSDItem statusItems[3] {};
+    OSDItem statusItems[4] {};
     int statusLines = 0;               // rendered lines
     std::string statusText;
+    int statusExtra = 0, statusExtraShown = 0;
     int statusMode = 0;
     bool statusDirty = false;
     QPoint statusPos(int areaWidth, int areaHeight, int line);

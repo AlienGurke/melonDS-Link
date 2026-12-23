@@ -305,6 +305,7 @@ public:
     void linkSetPenaltyStep(int step);
     void linkDiscordTick();
     bool linkStatusBattery = true, linkStatusWifi = true;
+    bool linkStatusFf = false;       // fast forward from the 3DS as a line below them
     QMenu* linkNotesMenu = nullptr;
     std::string linkRunningGame();
     QAction* actNPStartHost;
