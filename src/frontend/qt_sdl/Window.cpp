@@ -3076,6 +3076,16 @@ void MainWindow::onLinkTick()
             lines = lines.empty() ? j : j + "\n" + lines;
             if (!shownMode) shownMode = 1;
         }
+        // fast forward from the 3DS: always a line - switched on by a double tap it is easily
+        // forgotten (and its sound may be off)
+        const auto linkIn = Link::Get().GetInput();
+        if (st == Link::State::Connected && linkIn.valid && !(linkIn.flags & LINK_INPUT_IDLE) && emuThread->emuIsRunning() &&
+            ((linkIn.keys & LINK_KEY_ZR) || (linkIn.flags & LINK_INPUT_FASTFWD)))
+        {
+            const std::string ff = Link::TrS(Link::Get().ffMute ? "status.ffmute" : "status.ff");
+            lines = lines.empty() ? ff : ff + "\n" + lines;
+            if (!shownMode) shownMode = 1;
+        }
         panel->osdSetStatus(lines.c_str(), lines.empty() ? 0 : shownMode);
 
         // closed: pause (setting) - the 3DS reports it before it goes to sleep

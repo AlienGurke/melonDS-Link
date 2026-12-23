@@ -128,6 +128,8 @@ const Entry kTexts[] = {
     {"status.bigonly", "Only in fullscreen or a big window", "Nur im Vollbild oder großen Fenster"},
     {"status.battery", "3DS battery: %1", "3DS-Akku: %1"},
     {"status.wifi", "3DS WiFi: %1", "3DS-WLAN: %1"},
+    {"status.ff", "Fast forward", "Vorspulen"},
+    {"status.ffmute", "Fast forward (no sound)", "Vorspulen (ohne Ton)"},
     {"menu.notes", "Messages in melonDS", "Hinweise in melonDS"},
     {"notes.connection", "Connected / disconnected", "Verbunden / getrennt"},
     {"notes.save", "Save written to the 3DS", "Spielstand auf den 3DS geschrieben"},
