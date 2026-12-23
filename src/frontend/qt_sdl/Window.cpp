@@ -2569,6 +2569,7 @@ QDateTime MainWindow::linkGameTime()
 void MainWindow::linkSetJump(int hours)
 {
     hours = std::clamp(hours, -3650 * 24, 3650 * 24);
+    linkJumpHours = (int)(Link::Get().TimeJump() / 3600);   // (set in another window meanwhile)
     if (hours == linkJumpHours) return;
     qint64 delta = (qint64)(hours - linkJumpHours) * 3600;
     linkJumpHours = hours;
@@ -2593,6 +2594,7 @@ void MainWindow::linkSetPenaltyStep(int step)
 // connecting with a time jump: undo it first (the 3DS would get saves of another day)
 bool MainWindow::linkJumpNeutralForConnect()
 {
+    linkJumpHours = (int)(Link::Get().TimeJump() / 3600);   // (set in another window meanwhile)
     if (linkJumpHours == 0) return true;
     if (QMessageBox::question(this, "melonDS Link", Link::Tr("clock.connect").arg(linkJumpText(linkJumpHours))) != QMessageBox::Yes)
         return false;
@@ -2893,7 +2895,9 @@ void MainWindow::linkDiscordTick()
             // the icon from the ROM's banner, as the DS menu shows it (32 x 32): the collection has
             // it for nearly every game, with the code of the American one (the icon is the same)
             const QString base = QString::fromStdString(game.code.substr(0, 3));
-            for (const QString& c : {QString::fromStdString(game.code), base + "E"})
+            // (DSi-enhanced games like Black 2: the American code ends with O; the rest for games
+            // that never came to America)
+            for (const QString& c : {QString::fromStdString(game.code), base + "E", base + "O", base + "P", base + "J"})
                 icons << "https://raw.githubusercontent.com/MobCat/DSDB/main/icon/" + c.left(2) + "/" + c + ".PNG";
             icons.removeDuplicates();
         }
@@ -2906,6 +2910,7 @@ void MainWindow::onLinkTick()
 {
     auto st = Link::Get().GetState();
     linkDiscordTick();
+    linkJumpHours = (int)(Link::Get().TimeJump() / 3600);   // (set in another window meanwhile)
 
     // the game ended with a time jump on: before playing on the 3DS, undo it / remove the lock
     {

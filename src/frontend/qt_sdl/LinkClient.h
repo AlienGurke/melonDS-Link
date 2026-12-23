@@ -386,6 +386,8 @@ private:
     bool h264Stalled = false;
     bool h264Held = false;                    // a picture was held back meanwhile (it goes after)
     int64_t h264StallSince = 0;
+    int64_t h264ProbeMs = 0;                 // when a packet last went again during it (probeStall)
+    uint32_t statsProbes = 0;
     uint64_t statsStalls = 0, statsStallMs = 0, statsStallHeld = 0;
     double h264Pace = 3.0e6;                  // bytes a second a frame goes out at
     int h264Silent = 0;                       // statistics in a row in which the 3DS showed nothing
@@ -446,6 +448,7 @@ private:
     /// after the buttons of the same moment
     void pickResends(const LinkVideoNack& nk, std::vector<std::vector<uint8_t>>& out);
     void sendResends(const std::vector<std::vector<uint8_t>>& out);
+    void probeStall(int64_t now);
     // seqs sent again: their receipt is waited for instead of counting them lost at once
     // (nackMutex, its own: the input thread notes them before the buttons of the same moment,
     // and must never wait for processAcks, which holds videoMutex a while)
