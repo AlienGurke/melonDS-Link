@@ -146,10 +146,16 @@ void EmuInstance::audioSync()
     if (audioDevice)
     {
         SDL_LockMutex(audioSyncLock);
-        while (nds->SPU.GetOutputSize() >= audioBufSize)
+        while (!audioCardStopped && nds->SPU.GetOutputSize() >= audioBufSize)
         {
             int ret = SDL_CondWaitTimeout(audioSyncCond, audioSyncLock, 500);
-            if (ret == SDL_MUTEX_TIMEDOUT) break;
+            if (ret == SDL_MUTEX_TIMEDOUT)
+            {
+                // (the sound card takes nothing: not waited for again until it does - else
+                // every frame would take half a second)
+                audioCardStopped = true;
+                break;
+            }
         }
         SDL_UnlockMutex(audioSyncLock);
     }
@@ -191,6 +197,7 @@ void EmuInstance::audioCallback(void* data, Uint8* stream, int len)
         int avail = std::min(inst->nds->SPU.GetOutputSize(), 32768);
         inst->audioStretchIn.resize((size_t)std::max(avail, 1) * 2);
         int num_in = avail > 0 ? inst->nds->SPU.ReadOutput(inst->audioStretchIn.data(), avail) : 0;
+        inst->audioCardStopped = false;
         SDL_CondSignal(inst->audioSyncCond);
         SDL_UnlockMutex(inst->audioSyncLock);
 
@@ -231,6 +238,7 @@ void EmuInstance::audioCallback(void* data, Uint8* stream, int len)
 
     SDL_LockMutex(inst->audioSyncLock);
     int num_in = inst->nds->SPU.ReadOutput((s16*) stream, len_in);
+    inst->audioCardStopped = false;
     SDL_CondSignal(inst->audioSyncCond);
     SDL_UnlockMutex(inst->audioSyncLock);
 
