@@ -1222,6 +1222,7 @@ void Client::worker(std::string host)
         }
         videoWanted = (hello.flags & LINK_HELLO_VIDEO_OFF) == 0;
         bottomOff = false;
+        menuPause = false;
         idle = false;
         {
             // a fresh connection: the 3DS is open (it reports otherwise right away)

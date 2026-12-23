@@ -2942,7 +2942,7 @@ void MainWindow::onLinkTick()
     // the 3DS Link menu is open and the 3DS says: pause the game meanwhile (no message)
     {
         const bool want = st == Link::State::Connected && Link::Get().menuPause.load();
-        if (want && !linkPausedByMenu && !linkRunningGame().empty() && emuThread->emuIsRunning())
+        if (want && !Link::Get().idle.load() && !linkPausedByMenu && !linkRunningGame().empty() && emuThread->emuIsRunning())
         {
             emuThread->emuPause();
             linkPausedByMenu = true;
