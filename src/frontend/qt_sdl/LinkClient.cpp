@@ -1223,6 +1223,7 @@ void Client::worker(std::string host)
         videoWanted = (hello.flags & LINK_HELLO_VIDEO_OFF) == 0;
         bottomOff = false;
         menuPause = false;
+        stateKnown = false;
         idle = false;
         {
             // a fresh connection: the 3DS is open (it reports otherwise right away)
@@ -1638,6 +1639,7 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
                 console.lidClosed = (pkt.status & LINK_STATUS_LIDCLOSED) != 0;
                 lidClosed = console.lidClosed;
             }
+            stateKnown = true;
             {
                 // the 3DS sends at least every 50 ms: longer gaps mean its packets get stuck
                 // in the WiFi - the picture then has to make room (see videoWorker)

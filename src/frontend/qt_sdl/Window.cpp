@@ -2942,9 +2942,12 @@ void MainWindow::onLinkTick()
     // the 3DS Link menu is open and the 3DS says: pause the game meanwhile (no message)
     {
         const bool want = st == Link::State::Connected && Link::Get().menuPause.load();
-        if (want && !Link::Get().Waiting() && !linkPausedByMenu && !linkRunningGame().empty() && emuThread->emuIsRunning())
+        if (want && !Link::Get().Waiting() && !linkPausedByMenu && !linkRunningGame().empty() &&
+            (emuThread->emuIsRunning() || linkPausedByLoss || linkPausedByLid))
         {
-            emuThread->emuPause();
+            // (also when it is paused already since the 3DS was away: closing the menu then
+            // continues the game)
+            if (emuThread->emuIsRunning()) emuThread->emuPause();
             linkPausedByMenu = true;
         }
         else if (!want && linkPausedByMenu)
@@ -2952,7 +2955,8 @@ void MainWindow::onLinkTick()
             linkPausedByMenu = false;
             const bool lossPause = st == Link::State::Connecting && actLinkPauseOnLoss && actLinkPauseOnLoss->isChecked();
             if (lossPause) linkPausedByLoss = true;   // gone while in the menu: stays paused like a loss
-            else if (!linkPausedByLid && !linkPausedByLoss && emuThread->emuIsActive() && !emuThread->emuIsRunning())
+            else if (st == Link::State::Connected) linkPausedByLoss = false;   // the menu was closed on the 3DS: back in the game
+            if (!linkPausedByLid && !linkPausedByLoss && emuThread->emuIsActive() && !emuThread->emuIsRunning())
                 emuThread->emuUnpause();
         }
     }
@@ -2971,7 +2975,7 @@ void MainWindow::onLinkTick()
     if (Link::Get().TakeResumeRequest() && linkPausedByLoss)
     {
         linkPausedByLoss = false;
-        if (emuThread->emuIsActive() && !emuThread->emuIsRunning())
+        if (!linkPausedByMenu && !linkPausedByLid && emuThread->emuIsActive() && !emuThread->emuIsRunning())
         {
             emuThread->emuUnpause();
             if (Link::NoteShown(Link::Note::Pause)) emuInstance->osdAddMessage(0, "%s", Link::TrS("pause.resumed").c_str());
@@ -3090,17 +3094,20 @@ void MainWindow::onLinkTick()
 
         // closed: pause (setting) - the 3DS reports it before it goes to sleep
         bool pauseOnLid = !actLinkPauseOnLid || actLinkPauseOnLid->isChecked();
-        if (pauseOnLid && cs.lidClosed && !linkRunningGame().empty() && emuThread->emuIsRunning())
+        if (pauseOnLid && cs.lidClosed && !linkPausedByLid && !linkRunningGame().empty() &&
+            (emuThread->emuIsRunning() || linkPausedByMenu || linkPausedByLoss))
         {
-            emuThread->emuPause();
+            // (closed with the 3DS Link menu open: paused already, but closed all the same - black)
+            linkLidOnly = emuThread->emuIsRunning() && !linkPausedByMenu;
+            if (emuThread->emuIsRunning()) emuThread->emuPause();
             linkPausedByLid = true;
             if (Link::NoteShown(Link::Note::Pause)) emuInstance->osdAddMessage(0, "%s", Link::TrS("pause.lid").c_str());
         }
-        if (linkPausedByLid && !cs.lidClosed && st == Link::State::Connected)
+        if (linkPausedByLid && !cs.lidClosed && st == Link::State::Connected && Link::Get().stateKnown.load())
         {
             linkPausedByLid = false;
-            linkPausedByLoss = false;
-            if (emuThread->emuIsActive() && !emuThread->emuIsRunning())
+            if (linkLidOnly) linkPausedByLoss = false;   // (from the menu: until the 3DS is back in the game)
+            if (!linkPausedByMenu && !linkPausedByLoss && emuThread->emuIsActive() && !emuThread->emuIsRunning())
             {
                 emuThread->emuUnpause();
                 if (Link::NoteShown(Link::Note::Pause)) emuInstance->osdAddMessage(0, "%s", Link::TrS("pause.resumed").c_str());
