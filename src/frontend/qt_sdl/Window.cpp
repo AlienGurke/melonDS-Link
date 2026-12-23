@@ -1391,7 +1391,11 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 }
                 linkTimer = new QTimer(this);
                 // (this window closed while another one stays: the status goes with it)
-                connect(linkTimer, &QObject::destroyed, qApp, [] { Link::Discord::Shutdown(); });
+                connect(linkTimer, &QObject::destroyed, qApp, []
+                {
+                    Link::Discord::Shutdown();
+                    Link::Session::EmuActive = nullptr;   // (it asks this window)
+                });
                 connect(linkTimer, &QTimer::timeout, this, &MainWindow::onLinkTick);
                 linkTimer->start(200);
             }

@@ -1594,7 +1594,8 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
             bottomOff = nowOff;
             topWanted = (pkt.flags & LINK_INPUT_TOP) != 0;
             ffMute = (pkt.flags & LINK_INPUT_FFMUTE) != 0;
-            menuPause = (pkt.flags & LINK_INPUT_MENU) != 0;
+            // (another emulator took over: a game paused by the menu stays paused, nobody plays it)
+            if (!(pkt.flags & LINK_INPUT_IDLE)) menuPause = (pkt.flags & LINK_INPUT_MENU) != 0;
             topSize = (int)((pkt.flags & LINK_INPUT_TOPSIZE_MASK) >> LINK_INPUT_TOPSIZE_SHIFT);
             if (nowIdle != idle.load())
             {
@@ -3377,18 +3378,19 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     const double kPaceBytesPerSec = h264Pace;
     const bool tall = (mode & kModeTop) != 0;
     if (frame.size() != (tall ? (size_t)kTallW * tallHeight(mode) : (size_t)(kWidth * kHeight))) return;
-    // At most 60 pictures a second: the 3DS shows no more. Fast forward made up to 90 a
-    // second (12.12.): the WiFi choked (16 % lost, key frames, the picture 0.5 s behind).
-    // The newest picture goes with the next round instead (held).
+    // At most ~60 pictures a second on average: the 3DS shows no more. Fast forward made up to 90
+    // a second (12.12.): the WiFi choked (16 % lost, key frames, the picture 0.5 s behind).
+    // The newest picture goes with the next round instead (held). By a schedule, and only counting
+    // pictures that really went out: "14 ms since the last one" threw away every picture that
+    // came a little early - half of them in fast forward, where they come 10 and 20 ms apart.
+    static int64_t freeAtMs = 0;
     {
-        static int64_t lastSendMs = 0;
         const int64_t t = nowMs();
-        if (!h264ForceKey && lastSendMs && t - lastSendMs < 14 && t >= lastSendMs)
+        if (!h264ForceKey && t + 10 < freeAtMs && freeAtMs - t < 100)
         {
             h264Held = true;
             return;
         }
-        lastSendMs = t;
     }
     // with the top screen: sharper / balanced / smoother (how coarse, effort; the rate: see
     // h264RateMax), as in Azahar-Link (only the bottom screen: as ever, unless "Smoother":
@@ -3674,6 +3676,7 @@ void Client::sendH264(const std::vector<uint16_t>& frame, uint32_t mode)
     // skipped; if nothing follows it, it goes out with the next frame)
     if (!force && h264Half && curEmuFrame >= h264SentEmu && curEmuFrame < h264SentEmu + 2) return;
     h264SentEmu = curEmuFrame;
+    freeAtMs = std::max(freeAtMs, now) + 16;
     if (frame != h264Last)
     {
         h264ChangedMs = now;

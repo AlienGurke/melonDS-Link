@@ -11,6 +11,8 @@
 #ifndef MELONDS_LINKSESSION_H
 #define MELONDS_LINKSESSION_H
 
+#include <QPointer>
+#include <QProgressDialog>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -169,7 +171,7 @@ private:
     std::atomic<uint64_t> progressCur { 0 }, progressTotal { 0 }, progressStart { 0 };
     std::mutex prepMutex;
     std::string prepLabel, prepError, readyRom;
-    QProgressDialog* dialog = nullptr;
+    QPointer<QProgressDialog> dialog;   // (goes with its window)
 
     // the game that is running and where its save lives on the 3DS
     std::mutex activeMutex;

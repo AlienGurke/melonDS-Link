@@ -688,7 +688,7 @@ void EmuThread::run()
         if (emuInstance->hotkeyPressed(HK_FrameLimitToggle)) emit windowLimitFPSChange();
 
         if (emuInstance->hotkeyPressed(HK_Pause)) emuTogglePause();
-        if (emuInstance->hotkeyPressed(HK_Reset)) emuReset();
+        if (emuInstance->hotkeyPressed(HK_Reset) && emuActive) emuReset();   // (without a game there is nothing to reset)
         if (emuInstance->hotkeyPressed(HK_FrameStep)) emuFrameStep();
 
         if (emuInstance->hotkeyPressed(HK_FullscreenToggle)) emit windowFullscreenToggle();
@@ -1174,13 +1174,13 @@ void EmuThread::handleMessages()
             break;
 
         case msg_InitGL:
-            if (msg.param.value<int>() == 0) linkCaptureReset(false);
+            if (msg.param.value<int>() == 0 && emuInstance->instanceID == 0) linkCaptureReset(false);
             emuInstance->initOpenGL(msg.param.value<int>());
             useOpenGL = true;
             break;
 
         case msg_DeInitGL:
-            if (msg.param.value<int>() == 0) linkCaptureReset(false);
+            if (msg.param.value<int>() == 0 && emuInstance->instanceID == 0) linkCaptureReset(false);
             emuInstance->deinitOpenGL(msg.param.value<int>());
             if (msg.param.value<int>() == 0)
                 useOpenGL = false;
@@ -1497,7 +1497,7 @@ void EmuThread::updateRenderer()
     if (videoRenderer != lastVideoRenderer)
     {
         // same context, but start the capture from scratch with the new renderer
-        if (useOpenGL) linkCaptureReset(true);
+        if (useOpenGL && emuInstance->instanceID == 0) linkCaptureReset(true);
         switch (videoRenderer)
         {
             case renderer3D_Software:

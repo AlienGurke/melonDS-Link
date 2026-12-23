@@ -231,7 +231,7 @@ bool Convert(QFile& f)
     f.seek(12);
     u32 size = 0;
     if (f.read((char*)&size, 4) != 4 || size == kEntrySize) return true;
-    if (size < 24) return false;
+    if (size != 24) return false;   // (damaged or newer: left alone)
     f.seek(16);
     const QByteArray old = f.readAll();
     QByteArray out(kMagic, 8);

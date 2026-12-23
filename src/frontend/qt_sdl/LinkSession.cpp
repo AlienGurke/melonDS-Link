@@ -34,7 +34,8 @@ namespace
 
 std::string fileNameOf(const std::string& path)
 {
-    size_t p = path.find_last_of('/');
+    // (never a way out of the folder: \\ and : count on Windows)
+    size_t p = path.find_last_of("/\\:");
     return p == std::string::npos ? path : path.substr(p + 1);
 }
 
@@ -893,7 +894,7 @@ bool Session::FetchGameList(std::string& romDir, std::vector<RemoteRom>& roms)
         r.name.assign((const char*)out.data() + p, de.nameLen);
         r.size = de.size;
         p += de.nameLen;
-        roms.push_back(r);
+        if (!r.name.empty() && r.name != ".." && r.name.find_first_of("/\\:") == std::string::npos) roms.push_back(r);
     }
     std::sort(roms.begin(), roms.end(), [](const RemoteRom& a, const RemoteRom& b)
     {
