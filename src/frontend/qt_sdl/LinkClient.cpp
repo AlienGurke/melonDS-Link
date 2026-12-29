@@ -567,10 +567,15 @@ uint64_t Client::ReadStream(const std::string& path, uint64_t offset, uint64_t l
     LinkHeader resp = {};
     uint64_t total = 0;
     std::vector<uint8_t> buf(1024 * 1024), raw;
+    // (the 3DS may still be sending a game to another emulator: it answers after that piece, and
+    // that is no lost connection)
+    struct Slow { std::atomic<bool>& on; ~Slow() { on = false; } } slow { slowRequest };
+    slowRequest = true;
     if (!sendAll(s, &h, sizeof(h), 5000, &connAbort) || !sendAll(s, req.data(), req.size(), 5000, &connAbort)) goto broken;
-    if (!recvAll(s, &resp, sizeof(resp), 10000, &connAbort) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
+    if (!recvAll(s, &resp, sizeof(resp), 30000, &connAbort) || resp.magic != LINK_MAGIC || resp.seq != h.seq ||
         resp.cmd != (cmd | LINK_RESP))
         goto broken;
+    slowRequest = false;
     if (resp.status != LINK_OK)
     {
         if (resp.len > LINK_MAX_PAYLOAD) goto broken;   // (a garbled header)
