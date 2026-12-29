@@ -67,6 +67,7 @@ const Entry kTexts[] = {
                       "Ein Zeitsprung ist aktiv (%1). Der 3DS bekäme Spielstände von einem anderen Tag.\n\nZurück auf echte Zeit und verbinden?"},
     {"clock.reminder", "The time jump is still on (%1).\n\nBefore you play on the 3DS: 3DS Link > Clock > Remove the lock (or back to the real time).",
                        "Der Zeitsprung ist noch aktiv (%1).\n\nBevor du am 3DS weiterspielst: 3DS Link > Uhrzeit > Sperre entfernen (oder zurück auf echte Zeit)."},
+    {"client.busy", "3DS Link: another melonDS is connected to the 3DS - waiting until it is free", "3DS Link: Ein anderes melonDS ist mit dem 3DS verbunden – warte, bis er frei ist"},
     {"clock.3dsjump", "3DS Link: a time jump is on in the 3DS app - undo it there first (Clock)", "3DS Link: in der 3DS-App ist ein Zeitsprung aktiv – erst dort zurückstellen (Uhrzeit)"},
     {"menu.pc", "Picture on the PC", "Bild am PC"},
     {"menu.saves", "Saves and backups", "Spielstände und Backups"},

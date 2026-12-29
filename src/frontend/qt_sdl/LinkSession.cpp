@@ -333,7 +333,8 @@ bool Session::WriteBackup(const std::string& gameName, const uint8_t* data, uint
         firstOfDay = i; // newest first: the last one of a day is its first backup
     }
     for (int i = 0; i < files.size(); i++)
-        if (!keep[i]) QFile::remove(dir + "/" + files[i]);
+        if (!keep[i] && dir + "/" + files[i] != file)   // (the one just made stays: the clock may have gone back)
+            QFile::remove(dir + "/" + files[i]);
     return true;
 }
 
@@ -839,7 +840,7 @@ bool Session::DeleteFromPC(const std::string& name, bool backups)
     const std::string game = stripExt(name);
     {
         std::lock_guard<std::mutex> lock(activeMutex);
-        if (!activeGameName.empty() && activeGameName == game) return false;
+        if (!activeGameName.empty() && activeGameName == game && (!EmuActive || EmuActive())) return false;
     }
     std::unique_lock<std::mutex> copyLock(copyMutex, std::try_to_lock);
     if (!copyLock.owns_lock()) return false;   // being copied right now
@@ -1062,6 +1063,12 @@ void Session::SetActiveSave(const std::string& localPath)
     activeGameName = pendingGameName;
     if (!localPath.empty() && localPath != pendingLocalSave)
         Link::Get().PostMessage(TrS("save.otherplace"));
+}
+
+void Session::SavePathChanged(const std::string& from, const std::string& to)
+{
+    std::lock_guard<std::mutex> lock(activeMutex);
+    if (!from.empty() && activeLocalSave == from) activeLocalSave = to;
 }
 
 void Session::ClearActiveSave()

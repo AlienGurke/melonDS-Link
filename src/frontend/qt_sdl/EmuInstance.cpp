@@ -49,6 +49,7 @@
 #include "FreeBIOS.h"
 #include "main.h"
 #include "LinkClient.h"
+#include "LinkSession.h"
 
 #include "NDSCart/CartSD.h"
 
@@ -1426,7 +1427,10 @@ void EmuInstance::reset()
         std::string newsave = getAssetPath(false, localCfg.GetString("SaveFilePath"), ".sav");
         newsave += instanceFileSuffix();
         if (oldsave != newsave)
+        {
+            Link::Session::Get().SavePathChanged(oldsave, newsave);
             ndsSave->SetPath(newsave, false);
+        }
     }
 
     if ((gbaCartType != -1) && gbaSave)
@@ -1892,7 +1896,17 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         return false;
     }
 
-    ndsSave = nullptr;
+    // (melonDS Link: if this ROM cannot be started, the game that runs goes on - and keeps its save)
+    const std::string runningSave = ndsSave ? ndsSave->GetPath() : "";
+    const std::string runningDir = baseROMDir, runningName = baseROMName, runningAsset = baseAssetName;
+    auto keepRunning = [&]()
+    {
+        baseROMDir = runningDir;
+        baseROMName = runningName;
+        baseAssetName = runningAsset;
+        if (!runningSave.empty()) ndsSave = std::make_unique<SaveManager>(runningSave);
+    };
+    ndsSave = nullptr;   // (written out now: the same game may be loaded again)
 
     baseROMDir = basepath;
     baseROMName = romname;
@@ -1911,6 +1925,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         if (!Platform::CheckFileWritable(origsav))
         {
             errorstr = getSavErrorString(origsav, false);
+            keepRunning();
             return false;
         }
 
@@ -1919,6 +1934,8 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
     else if (!Platform::CheckFileWritable(savname))
     {
         errorstr = getSavErrorString(savname, false);
+        CloseFile(sav);
+        keepRunning();
         return false;
     }
 
@@ -1946,6 +1963,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
     {
         // If we couldn't parse the ROM...
         errorstr = "Failed to load the DS ROM.";
+        keepRunning();
         return false;
     }
 

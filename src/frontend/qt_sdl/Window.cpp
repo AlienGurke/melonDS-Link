@@ -2975,6 +2975,10 @@ void MainWindow::onLinkTick()
         linkPausedByLoss = false;
         linkPausedByLid = false;
         panel->setBlackout(false);
+        // (battery and so on: of the connection. A time jump that is on keeps its line)
+        const bool jump = linkJumpHours != 0 && emuThread->emuIsActive() && (!linkStatusBigOnly || linkWindowBig());
+        const std::string j = jump ? Link::Tr("clock.info").arg(linkJumpText(linkJumpHours)).toStdString() : std::string();
+        panel->osdSetStatus(j.c_str(), jump ? 1 : 0, 0);
     }
     lastState = st;
 

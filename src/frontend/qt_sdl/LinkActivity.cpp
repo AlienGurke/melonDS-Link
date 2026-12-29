@@ -344,11 +344,15 @@ void Run()
     }
 }
 
+// more than half an hour since the game last ran (standby, a long pause): what comes now is a
+// session of its own - it all counted for the day the first one began
+int64_t runSeen = 0;   // when the game was last seen running (the clock, in seconds)
+
 // The 3DS came or went while the game runs: the session ends there and a new one begins,
 // so time with the 3DS counts as the 3DS's and the rest as this PC's.
-void Split()
+void Split(bool longBreak)
 {
-    if (!open || CurrentMode() == mode) return;
+    if (!open || (CurrentMode() == mode && !longBreak)) return;
     const bool wasRunning = running;
     seconds = SecondsNow();
     running = false;
@@ -518,7 +522,9 @@ void Frame(const melonDS::NDSCart::CartCommon* cart, bool isRunning)
         ReadCart(cart);
     }
     if (curTid == 0) return;
-    Split();
+    const int64_t wall = isRunning ? (int64_t)QDateTime::currentSecsSinceEpoch() : 0;
+    Split(isRunning && runSeen != 0 && wall - runSeen > 1800);
+    if (isRunning) runSeen = wall;
     if (isRunning) Run();
     else Hold();
     if (open && running && Clock::now() - lastWrite >= std::chrono::seconds(30))

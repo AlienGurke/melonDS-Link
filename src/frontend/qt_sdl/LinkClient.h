@@ -282,6 +282,7 @@ private:
     std::atomic<bool> lidClosed { false };    // closed (and awake): nobody sees the picture
     std::atomic<bool> idle { false };         // Azahar is the active emulator on the 3DS
     std::atomic<uint32_t> options { 0 };      // LINK_OPT_* last sent
+    bool busyTold = false;                    // "another one is connected" said once
     bool timeJumpTold = false;                // "time jump on the 3DS" said once
     bool lostByLid = false;                   // worker thread only
     std::string remoteLang = "en";
